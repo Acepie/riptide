@@ -17,7 +17,7 @@ use models::*;
 pub enum ApiRequest {
     LoadArtists { offset: u32 },
     LoadPlaylists { offset: u32 },
-    LoadFavorites { offset: u32 },
+    LoadFavorites { next_link: Option<String> },
     LoadFavAlbums { offset: u32 },
     LoadArtistTopTracks { artist_id: u64 },
     LoadArtistAlbums { artist_id: u64 },
@@ -53,7 +53,7 @@ pub enum ApiRequest {
 pub enum ApiResponse {
     Artists(Vec<Artist>, u32 /* total */),
     Playlists(Vec<Playlist>, u32),
-    Favorites(Vec<Track>, u32),
+    Favorites(Vec<Track>, u32, Option<String>),
     ArtistTopTracks { artist_id: u64, tracks: Vec<Track> },
     ArtistAlbums { artist_id: u64, albums: Vec<Album> },
     ArtistEPs { artist_id: u64, albums: Vec<Album> },
@@ -186,14 +186,14 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
             Err(e) => ApiResponse::Error(e.to_string()),
         },
 
-        ApiRequest::LoadFavorites { offset } => match client.get_favorite_tracks(offset, 50).await {
-            Ok(page) => {
+        ApiRequest::LoadFavorites { next_link } => match client.get_favorite_tracks(next_link, 50).await {
+            Ok((page, next_link)) => {
                 let tracks = page.items.into_iter().map(|e| {
                     let mut item = e.item;
                     item.added_at = e.created;
                     item
                 }).collect();
-                ApiResponse::Favorites(tracks, page.total)
+                ApiResponse::Favorites(tracks, page.total, next_link)
             }
             Err(e) => ApiResponse::Error(e.to_string()),
         },
@@ -253,7 +253,11 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
         }
 
         ApiRequest::FetchAlbumArt { album_id, cover_id } => {
-            let url = format!("https://resources.tidal.com/images/{}/320x320.jpg", cover_id.replace('-', "/"));
+            let url = if cover_id.starts_with("http") {
+                cover_id.clone()
+            } else {
+                format!("https://resources.tidal.com/images/{}/320x320.jpg", cover_id.replace('-', "/"))
+            };
             match client.fetch_bytes(&url).await {
                 Ok(data) => ApiResponse::AlbumArt { album_id, image_data: data },
                 Err(e) => ApiResponse::Error(format!("album art: {e}")),

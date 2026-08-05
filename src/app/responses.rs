@@ -54,7 +54,7 @@ impl App {
                 }
             }
 
-            ApiResponse::Favorites(items, total) => {
+            ApiResponse::Favorites(items, total, next_link) => {
                 let was_empty = self.favorites.items.is_empty();
                 let existing_ids: std::collections::HashSet<u64> =
                     self.favorites.items.iter().map(|t| t.id).collect();
@@ -62,6 +62,8 @@ impl App {
                     .filter(|t| !existing_ids.contains(&t.id))
                     .collect();
                 self.favorites.append(unique, total);
+                self.favorites.exhausted = next_link.is_none();
+                self.favorites.pagination_cursor = next_link;
                 if self.favorites_sort.is_none() {
                     self.favorites.items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
                 }

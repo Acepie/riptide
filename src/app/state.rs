@@ -40,6 +40,7 @@ pub struct StatefulList<T> {
     pub next_offset: u32,
     pub total: u32,
     pub last_load_triggered_at: usize,
+    pub pagination_cursor: Option<String>,
 }
 
 impl<T> Default for StatefulList<T> {
@@ -52,6 +53,7 @@ impl<T> Default for StatefulList<T> {
             next_offset: 0,
             total: 0,
             last_load_triggered_at: 0,
+            pagination_cursor: None,
         }
     }
 }

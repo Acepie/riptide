@@ -27,7 +27,9 @@ impl App {
         if self.favorites.loading || self.favorites.exhausted { return; }
         self.favorites.loading = true;
         self.favorites.last_load_triggered_at = self.favorites.items.len();
-        let _ = self.api_tx.send(ApiRequest::LoadFavorites { offset: self.favorites.next_offset });
+        let _ = self.api_tx.send(ApiRequest::LoadFavorites {
+            next_link: self.favorites.pagination_cursor.clone(),
+        });
     }
 
     pub fn load_more_playlist_tracks(&mut self) {
