@@ -961,11 +961,14 @@ fn render_artist_tracks_full(
         );
     }
 
-    let inner = area;
+    let height = area.height as usize;
+    let offset = scroll_offset(detail.tracks.selected, height);
 
     let items: Vec<ListItem> = detail.tracks.items
         .iter()
         .enumerate()
+        .skip(offset)
+        .take(height)
         .map(|(i, track)| {
             let selected = i == detail.tracks.selected && focused;
             let style = if selected {
@@ -990,7 +993,7 @@ fn render_artist_tracks_full(
         .collect();
 
     let list = List::new(items);
-    f.render_widget(list, inner);
+    f.render_widget(list, area);
 }
 
 fn render_artist_albums(
@@ -1011,11 +1014,14 @@ fn render_artist_albums(
         );
     }
 
-    let inner = area;
+    let height = area.height as usize;
+    let offset = scroll_offset(detail.albums.selected, height);
 
     let items: Vec<ListItem> = detail.albums.items
         .iter()
         .enumerate()
+        .skip(offset)
+        .take(height)
         .map(|(i, album)| {
             let selected = i == detail.albums.selected && focused;
             let style = if selected {
@@ -1040,7 +1046,7 @@ fn render_artist_albums(
         .collect();
 
     let list = List::new(items);
-    f.render_widget(list, inner);
+    f.render_widget(list, area);
 }
 
 fn render_artist_eps(
@@ -1061,11 +1067,14 @@ fn render_artist_eps(
         );
     }
 
-    let inner = area;
+    let height = area.height as usize;
+    let offset = scroll_offset(detail.eps.selected, height);
 
     let items: Vec<ListItem> = detail.eps.items
         .iter()
         .enumerate()
+        .skip(offset)
+        .take(height)
         .map(|(i, album)| {
             let selected = i == detail.eps.selected && focused;
             let style = if selected {
@@ -1090,7 +1099,7 @@ fn render_artist_eps(
         .collect();
 
     let list = List::new(items);
-    f.render_widget(list, inner);
+    f.render_widget(list, area);
 }
 
 fn render_artist_singles(
@@ -1111,11 +1120,14 @@ fn render_artist_singles(
         );
     }
 
-    let inner = area;
+    let height = area.height as usize;
+    let offset = scroll_offset(detail.singles.selected, height);
 
     let items: Vec<ListItem> = detail.singles.items
         .iter()
         .enumerate()
+        .skip(offset)
+        .take(height)
         .map(|(i, album)| {
             let selected = i == detail.singles.selected && focused;
             let style = if selected {
@@ -1140,7 +1152,7 @@ fn render_artist_singles(
         .collect();
 
     let list = List::new(items);
-    f.render_widget(list, inner);
+    f.render_widget(list, area);
 }
 // ── Playlists ─────────────────────────────────────────────────────────────────
 

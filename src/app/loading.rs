@@ -34,6 +34,17 @@ impl App {
         });
     }
 
+    pub fn load_more_artist_top_tracks(&mut self) {
+        if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
+            if !detail.tracks.loading && !detail.tracks.exhausted {
+                let artist_id = detail.artist.id;
+                let next_link = detail.tracks.pagination_cursor.clone();
+                detail.tracks.loading = true;
+                let _ = self.api_tx.send(ApiRequest::LoadArtistTopTracks { artist_id, next_link });
+            }
+        }
+    }
+
     pub fn load_more_playlist_tracks(&mut self) {
         if let Some(View::PlaylistDetail(detail)) = self.view_stack.last_mut() {
             if !detail.tracks.loading && !detail.tracks.exhausted {

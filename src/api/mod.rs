@@ -19,10 +19,8 @@ pub enum ApiRequest {
     LoadPlaylists { offset: u32 },
     LoadFavorites { next_link: Option<String> },
     LoadFavAlbums { offset: u32 },
-    LoadArtistTopTracks { artist_id: u64 },
-    LoadArtistAlbums { artist_id: u64 },
-    LoadArtistEPs { artist_id: u64 },
-    LoadArtistSingles { artist_id: u64 },
+    LoadArtistTopTracks { artist_id: u64, next_link: Option<String> },
+    LoadArtistDetails { artist_id: u64 },
     LoadArtistBio { artist_id: u64 },
     LoadAlbum { album_id: u64 },
     LoadAlbumTracks { album_id: u64 },
@@ -54,10 +52,8 @@ pub enum ApiResponse {
     Artists(Vec<Artist>, u32 /* total */, Option<String> /* next_link */),
     Playlists(Vec<Playlist>, u32),
     Favorites(Vec<Track>, u32, Option<String>),
-    ArtistTopTracks { artist_id: u64, tracks: Vec<Track> },
-    ArtistAlbums { artist_id: u64, albums: Vec<Album> },
-    ArtistEPs { artist_id: u64, albums: Vec<Album> },
-    ArtistSingles { artist_id: u64, albums: Vec<Album> },
+    ArtistTopTracks { artist_id: u64, tracks: Vec<Track>, next_link: Option<String> },
+    ArtistDetails { artist_id: u64, albums: Vec<Album>, eps: Vec<Album>, singles: Vec<Album>, next_link: Option<String>, profile_art: Option<String> },
     AlbumLoaded { album: Album },
     AlbumTracks { album_id: u64, tracks: Vec<Track> },
     AlbumArt { album_id: u64, image_data: Vec<u8> },
@@ -193,31 +189,17 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
             Err(e) => ApiResponse::Error(e.to_string()),
         },
 
-        ApiRequest::LoadArtistTopTracks { artist_id } => {
-            match client.get_artist_top_tracks(artist_id, 20).await {
-                Ok(page) => ApiResponse::ArtistTopTracks { artist_id, tracks: page.items },
+        ApiRequest::LoadArtistTopTracks { artist_id, next_link } => {
+            match client.get_artist_top_tracks(artist_id, next_link).await {
+                Ok((tracks, next)) => ApiResponse::ArtistTopTracks { artist_id, tracks, next_link: next },
                 Err(e) => ApiResponse::Error(format!("top tracks: {e}")),
             }
         }
 
-        ApiRequest::LoadArtistAlbums { artist_id } => {
-            match client.get_artist_albums(artist_id, 30).await {
-                Ok(page) => ApiResponse::ArtistAlbums { artist_id, albums: page.items },
-                Err(e) => ApiResponse::Error(format!("albums: {e}")),
-            }
-        }
-
-        ApiRequest::LoadArtistEPs { artist_id } => {
-            match client.get_artist_eps(artist_id, 30).await {
-                Ok(page) => ApiResponse::ArtistEPs { artist_id, albums: page.items },
-                Err(e) => ApiResponse::Error(format!("EPs: {e}")),
-            }
-        }
-
-        ApiRequest::LoadArtistSingles { artist_id } => {
-            match client.get_artist_singles(artist_id, 30).await {
-                Ok(page) => ApiResponse::ArtistSingles { artist_id, albums: page.items },
-                Err(e) => ApiResponse::Error(format!("singles: {e}")),
+        ApiRequest::LoadArtistDetails { artist_id } => {
+            match client.get_artist_details(artist_id).await {
+                Ok((albums, eps, singles, next_link, profile_art)) => ApiResponse::ArtistDetails { artist_id, albums, eps, singles, next_link, profile_art },
+                Err(e) => ApiResponse::Error(format!("artist details: {e}")),
             }
         }
 
@@ -260,7 +242,12 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
         }
 
         ApiRequest::FetchArtistArt { artist_id, picture_id } => {
-            let url = format!("https://resources.tidal.com/images/{}/320x320.jpg", picture_id.replace('-', "/"));
+            let url = if picture_id.starts_with("http") {
+                picture_id.clone()
+            } else {
+                format!("https://resources.tidal.com/images/{}/320x320.jpg", picture_id.replace('-', "/"))
+            };
+            tracing::debug!("Fetching artist art from: {}", url);
             match client.fetch_bytes(&url).await {
                 Ok(data) => ApiResponse::ArtistArt { artist_id, image_data: data },
                 Err(e) => ApiResponse::Error(format!("artist art: {e}")),

@@ -37,12 +37,6 @@ impl Artist {
     }
 }
 
-#[derive(Debug, Deserialize)]
-pub struct FavoriteArtistEntry {
-    pub created: Option<String>,
-    pub item: Artist,
-}
-
 // ── Albums ────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize, Clone, Default)]

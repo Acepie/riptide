@@ -77,61 +77,62 @@ impl App {
                 }
             }
 
-            ApiResponse::ArtistTopTracks { artist_id, tracks } => {
+            ApiResponse::ArtistTopTracks { artist_id, tracks, next_link } => {
                 if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
                     if detail.artist.id == artist_id {
                         let n = tracks.len() as u32;
                         let total = detail.tracks.total.max(n);
                         detail.tracks.append(tracks, total);
-                        detail.tracks.exhausted = true;
+                        detail.tracks.exhausted = next_link.is_none();
+                        detail.tracks.pagination_cursor = next_link;
                     }
                 }
             }
 
-            ApiResponse::ArtistAlbums { artist_id, albums } => {
+            ApiResponse::ArtistDetails { artist_id, albums, eps, singles, next_link, profile_art } => {
+                tracing::debug!("ArtistDetails response: {} albums, {} eps, {} singles for artist {}", albums.len(), eps.len(), singles.len(), artist_id);
                 if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
                     if detail.artist.id == artist_id {
+                        // Add albums
                         let n = albums.len() as u32;
                         let total = detail.albums.total.max(n);
                         detail.albums.append(albums, total);
                         detail.albums.items.sort_by(|a, b| {
                             b.release_date.as_deref().cmp(&a.release_date.as_deref())
                         });
-                        detail.albums.exhausted = true;
-                    }
-                }
-            }
+                        detail.albums.exhausted = next_link.is_none();
+                        detail.albums.pagination_cursor = next_link.clone();
 
-            ApiResponse::ArtistEPs { artist_id, albums } => {
-                if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.artist.id == artist_id {
-                        let eps: Vec<Album> = albums.into_iter()
-                            .filter(|a| a.number_of_tracks.unwrap_or(0) >= 3)
-                            .collect();
+                        // Add EPs
                         let n = eps.len() as u32;
                         let total = detail.eps.total.max(n);
                         detail.eps.append(eps, total);
                         detail.eps.items.sort_by(|a, b| {
                             b.release_date.as_deref().cmp(&a.release_date.as_deref())
                         });
-                        detail.eps.exhausted = true;
-                    }
-                }
-            }
+                        detail.eps.exhausted = next_link.is_none();
+                        detail.eps.pagination_cursor = next_link.clone();
 
-            ApiResponse::ArtistSingles { artist_id, albums } => {
-                if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.artist.id == artist_id {
-                        let singles: Vec<Album> = albums.into_iter()
-                            .filter(|a| a.number_of_tracks.unwrap_or(0) <= 2)
-                            .collect();
+                        // Add Singles
                         let n = singles.len() as u32;
                         let total = detail.singles.total.max(n);
                         detail.singles.append(singles, total);
                         detail.singles.items.sort_by(|a, b| {
                             b.release_date.as_deref().cmp(&a.release_date.as_deref())
                         });
-                        detail.singles.exhausted = true;
+                        detail.singles.exhausted = next_link.is_none();
+                        detail.singles.pagination_cursor = next_link;
+
+                        // Fetch artist profile art if available
+                        if let Some(art_url) = profile_art {
+                            tracing::debug!("Fetching artist profile art for artist {}", artist_id);
+                            detail.art_bytes = None;
+                            detail.art_loading = true;
+                            let _ = self.api_tx.send(ApiRequest::FetchArtistArt {
+                                artist_id,
+                                picture_id: art_url
+                            });
+                        }
                     }
                 }
             }
