@@ -9,8 +9,10 @@ use super::{App, SearchPane, StatusLevel, View};
 impl App {
     pub fn handle_api_response(&mut self, resp: ApiResponse) {
         match resp {
-            ApiResponse::Artists(items, total) => {
+            ApiResponse::Artists(items, total, next_link) => {
                 self.artists.append(items, total);
+                self.artists.exhausted = next_link.is_none();
+                self.artists.pagination_cursor = next_link;
                 if self.artists_sort.is_none() {
                     self.artists.items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
                 }

@@ -15,7 +15,7 @@ use models::*;
 
 #[derive(Debug)]
 pub enum ApiRequest {
-    LoadArtists { offset: u32 },
+    LoadArtists { next_link: Option<String> },
     LoadPlaylists { offset: u32 },
     LoadFavorites { next_link: Option<String> },
     LoadFavAlbums { offset: u32 },
@@ -51,7 +51,7 @@ pub enum ApiRequest {
 
 #[derive(Debug)]
 pub enum ApiResponse {
-    Artists(Vec<Artist>, u32 /* total */),
+    Artists(Vec<Artist>, u32 /* total */, Option<String> /* next_link */),
     Playlists(Vec<Playlist>, u32),
     Favorites(Vec<Track>, u32, Option<String>),
     ArtistTopTracks { artist_id: u64, tracks: Vec<Track> },
@@ -126,14 +126,9 @@ impl ApiWorker {
 
 async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse {
     match req {
-        ApiRequest::LoadArtists { offset } => match client.get_favorite_artists(offset, 50).await {
-            Ok(page) => {
-                let artists = page.items.into_iter().map(|e| {
-                    let mut item = e.item;
-                    item.added_at = e.created;
-                    item
-                }).collect();
-                ApiResponse::Artists(artists, page.total)
+        ApiRequest::LoadArtists { next_link } => match client.get_favorite_artists(next_link).await {
+            Ok((page, next)) => {
+                ApiResponse::Artists(page.items, page.total, next)
             }
             Err(e) => ApiResponse::Error(e.to_string()),
         },

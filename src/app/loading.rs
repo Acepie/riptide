@@ -8,7 +8,9 @@ impl App {
     pub fn load_artists(&mut self) {
         if self.artists.loading || self.artists.exhausted { return; }
         self.artists.loading = true;
-        let _ = self.api_tx.send(ApiRequest::LoadArtists { offset: self.artists.next_offset });
+        let _ = self.api_tx.send(ApiRequest::LoadArtists {
+            next_link: self.artists.pagination_cursor.clone(),
+        });
     }
 
     pub fn load_fav_albums(&mut self) {

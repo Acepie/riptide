@@ -525,6 +525,96 @@ fn parse_v2_favorite_tracks(api_resp: &serde_json::Value) -> Result<(Vec<Track>,
     Ok((tracks, total, next_link))
 }
 
+fn parse_v2_favorite_artists(api_resp: &serde_json::Value) -> Result<(Vec<Artist>, Option<String>)> {
+    // Get artist IDs and addedAt timestamps
+    // Handle two response structures:
+    // 1. Main collection endpoint: data.relationships.items.data
+    // 2. Relationships endpoint: data (direct array)
+    let mut artist_ids_with_dates: Vec<(String, Option<String>)> = Vec::new();
+
+    // Try the relationships structure first (main collection response)
+    if let Some(items_data) = api_resp.get("data")
+        .and_then(|v| v.get("relationships"))
+        .and_then(|v| v.get("items"))
+        .and_then(|v| v.get("data"))
+        .and_then(|v| v.as_array())
+    {
+        for item_ref in items_data {
+            if let Some(artist_id) = item_ref.get("id").and_then(|v| v.as_str()) {
+                let added_at = item_ref.get("meta")
+                    .and_then(|v| v.get("addedAt"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                artist_ids_with_dates.push((artist_id.to_string(), added_at));
+            }
+        }
+    }
+
+    // Fallback to direct data array (relationships endpoint response)
+    if artist_ids_with_dates.is_empty() {
+        if let Some(items_data) = api_resp.get("data").and_then(|v| v.as_array()) {
+            for item_ref in items_data {
+                if let Some(artist_id) = item_ref.get("id").and_then(|v| v.as_str()) {
+                    let added_at = item_ref.get("meta")
+                        .and_then(|v| v.get("addedAt"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    artist_ids_with_dates.push((artist_id.to_string(), added_at));
+                }
+            }
+        }
+    }
+
+    // Build a map of artist IDs to artist objects from the included array
+    let mut artist_map = HashMap::new();
+    if let Some(included) = api_resp.get("included").and_then(|v| v.as_array()) {
+        for item in included {
+            if item.get("type").and_then(|v| v.as_str()) == Some("artists") {
+                if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                    artist_map.insert(id.to_string(), item.clone());
+                }
+            }
+        }
+    }
+
+    let mut artists = Vec::new();
+    for (artist_id, added_at) in artist_ids_with_dates {
+        if let Some(artist_obj) = artist_map.get(&artist_id) {
+            if let Some(attrs) = artist_obj.get("attributes").and_then(|v| v.as_object()) {
+                if let Some(name) = attrs.get("name").and_then(|v| v.as_str()) {
+                    if let Ok(id) = artist_id.parse::<u64>() {
+                        artists.push(Artist {
+                            id,
+                            name: name.to_string(),
+                            picture: None,
+                            added_at,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Try to get next link from main collection structure first
+    let mut next_link = api_resp.get("data")
+        .and_then(|v| v.get("relationships"))
+        .and_then(|v| v.get("items"))
+        .and_then(|v| v.get("links"))
+        .and_then(|v| v.get("next"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    // Fallback to direct links (relationships endpoint response)
+    if next_link.is_none() {
+        next_link = api_resp.get("links")
+            .and_then(|v| v.get("next"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+    }
+
+    Ok((artists, next_link))
+}
+
 pub struct ApiClient {
     http: reqwest::Client,
     token: RwLock<String>,
@@ -721,16 +811,85 @@ impl ApiClient {
 
     // ── Artists ───────────────────────────────────────────────────────────────
 
-    pub async fn get_favorite_artists(&self, offset: u32, limit: u32) -> Result<Page<FavoriteArtistEntry>> {
-        let uid = self.uid()?;
-        self.get(
-            &format!("/users/{uid}/favorites/artists"),
-            &[
-                ("limit", limit.to_string()),
-                ("offset", offset.to_string()),
-            ],
-        )
-        .await
+    pub async fn get_favorite_artists(&self, next_link: Option<String>) -> Result<(Page<Artist>, Option<String>)> {
+        let token = self.token.read().await.clone();
+
+        // For initial load (no next_link), eagerly load multiple pages to get ~100 artists
+        // For pagination, just load one page
+        let min_items = if next_link.is_none() { 100 } else { 20 };
+
+        let mut all_artists = Vec::new();
+        let mut current_next_link = next_link;
+        let mut total_count = 0u32;
+
+        loop {
+            let (base_url, params) = if let Some(link) = &current_next_link {
+                (format!("{OPENAPI_BASE}{}", link), vec![
+                    ("include", "items".to_string()),
+                ])
+            } else {
+                (
+                    format!("{OPENAPI_BASE}/userCollectionArtists/me"),
+                    vec![
+                        ("locale", "en-US".to_string()),
+                        ("include", "items".to_string()),
+                    ]
+                )
+            };
+
+            let resp = self.http
+                .get(&base_url)
+                .bearer_auth(&token)
+                .header("x-tidal-client-version", CLIENT_VERSION)
+                .query(&params)
+                .send()
+                .await
+                .context("HTTP GET failed")?;
+
+            let status = resp.status();
+            let body = resp
+                .text()
+                .await
+                .context("Failed to read response body")?;
+
+            if !status.is_success() {
+                tracing::error!("API error {} on /userCollectionArtists/me: {}", status, body);
+                anyhow::bail!("HTTP {}", status);
+            }
+
+            let api_resp: serde_json::Value = serde_json::from_str(&body)?;
+            let (artists, next) = parse_v2_favorite_artists(&api_resp)?;
+
+            tracing::debug!("Artists page loaded: {} artists, has_next_link: {}, total_so_far: {}",
+                artists.len(), next.is_some(), all_artists.len() + artists.len());
+
+            if all_artists.is_empty() {
+                total_count = api_resp.get("data")
+                    .and_then(|v| v.get("attributes"))
+                    .and_then(|v| v.get("numberOfItems"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(artists.len() as u64) as u32;
+                tracing::debug!("Total artists from API: {}", total_count);
+            }
+
+            all_artists.extend(artists);
+            current_next_link = next;
+
+            // Stop if we've loaded enough or reached the end
+            if all_artists.len() >= min_items || current_next_link.is_none() {
+                tracing::debug!("Stopping pagination: loaded {} artists, min_items: {}, has_next: {}",
+                    all_artists.len(), min_items, current_next_link.is_some());
+                break;
+            }
+        }
+
+        Ok((
+            Page {
+                items: all_artists,
+                total: total_count,
+            },
+            current_next_link,
+        ))
     }
 
     pub async fn get_artist_top_tracks(&self, artist_id: u64, limit: u32) -> Result<Page<Track>> {
