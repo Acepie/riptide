@@ -129,13 +129,19 @@ impl App {
         let uuid = playlist.uuid.clone();
         let mut tracks: StatefulList<crate::api::models::Track> = StatefulList::default();
         tracks.loading = true;
-        let detail = PlaylistDetail { playlist, tracks };
+        let detail = PlaylistDetail {
+            playlist,
+            tracks,
+            art_bytes: None,
+            art_loading: true,
+            pagination_cursor: None,
+        };
         self.view_stack.push(View::PlaylistDetail(detail));
-        // Use v2 API for mixes from Home tab, v1 for regular playlists
+        // Use v2 API for mixes from Home tab, v2 for regular playlists
         if self.current_tab == Tab::Home {
             let _ = self.api_tx.send(ApiRequest::LoadMixTracks { uuid, offset: 0 });
         } else {
-            let _ = self.api_tx.send(ApiRequest::LoadPlaylistTracks { uuid, offset: 0 });
+            let _ = self.api_tx.send(ApiRequest::LoadPlaylistDetails { uuid, next_link: None });
         }
     }
 

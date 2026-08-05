@@ -16,7 +16,7 @@ use models::*;
 #[derive(Debug)]
 pub enum ApiRequest {
     LoadArtists { next_link: Option<String> },
-    LoadPlaylists { offset: u32 },
+    LoadPlaylists { next_link: Option<String> },
     LoadFavorites { next_link: Option<String> },
     LoadFavAlbums { next_link: Option<String> },
     LoadArtistTopTracks { artist_id: u64, next_link: Option<String> },
@@ -25,7 +25,8 @@ pub enum ApiRequest {
     LoadAlbumDetails { album_id: u64 },
     FetchAlbumArt { album_id: u64, cover_id: String },
     FetchArtistArt { artist_id: u64, picture_id: String },
-    LoadPlaylistTracks { uuid: String, offset: u32 },
+    FetchPlaylistArt { uuid: String },
+    LoadPlaylistDetails { uuid: String, next_link: Option<String> },
     LoadMixTracks { uuid: String, offset: u32 },
     Search { query: String },
     ResolveStreamUrl { track_id: u64 },
@@ -49,14 +50,16 @@ pub enum ApiRequest {
 #[derive(Debug)]
 pub enum ApiResponse {
     Artists(Vec<Artist>, u32 /* total */, Option<String> /* next_link */),
-    Playlists(Vec<Playlist>, u32),
+    Playlists(Vec<Playlist>, u32, Option<String>),
     Favorites(Vec<Track>, u32, Option<String>),
     ArtistTopTracks { artist_id: u64, tracks: Vec<Track>, next_link: Option<String> },
     ArtistDetails { artist_id: u64, albums: Vec<Album>, eps: Vec<Album>, singles: Vec<Album>, next_link: Option<String>, profile_art: Option<String> },
     AlbumDetails { album: Album, tracks: Vec<Track> },
     AlbumArt { album_id: u64, image_data: Vec<u8> },
     ArtistArt { artist_id: u64, image_data: Vec<u8> },
+    PlaylistArt { uuid: String, image_data: Vec<u8> },
     ArtistBio { artist_id: u64, text: String },
+    PlaylistDetails { playlist: Playlist, tracks: Vec<Track>, next_link: Option<String> },
     PlaylistTracks { uuid: String, tracks: Vec<Track>, total: u32 },
     SearchResults(Box<SearchResponse>),
     StreamUrl { track_id: u64, url: String },
@@ -127,39 +130,10 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
             Err(e) => ApiResponse::Error(e.to_string()),
         },
 
-        ApiRequest::LoadPlaylists { offset } => {
-            match client.get_user_playlists(offset, 100).await {
-                Err(e) => ApiResponse::Error(e.to_string()),
-                Ok(mut page) => {
-                    // Populate added_at from the creation date on each owned playlist.
-                    for pl in &mut page.items {
-                        pl.added_at = pl.created.clone();
-                    }
-                    // On the first page, merge followed playlists from both sources.
-                    if offset == 0 {
-                        // v1 favorites — covers playlists saved by older Riptide builds.
-                        if let Ok(fav_page) = client.get_favorite_playlists(100).await {
-                            for entry in fav_page.items {
-                                if !page.items.iter().any(|p| p.uuid == entry.playlist.uuid) {
-                                    let mut pl = entry.playlist;
-                                    pl.added_at = entry.created;
-                                    page.items.push(pl);
-                                }
-                            }
-                        }
-                        // v2 collection — covers playlists saved via the Tidal web/mobile apps.
-                        if let Ok((coll, _)) = client.get_user_collection_playlists(None).await {
-                            for pl in coll {
-                                if !page.items.iter().any(|p| p.uuid == pl.uuid) {
-                                    page.items.push(pl);
-                                }
-                            }
-                        }
-                        // Set total to actual combined count so StatefulList marks exhausted.
-                        page.total = page.total.max(page.items.len() as u32);
-                    }
-                    ApiResponse::Playlists(page.items, page.total)
-                }
+        ApiRequest::LoadPlaylists { next_link } => {
+            match client.get_playlists_v2(next_link).await {
+                Ok((playlists, total, next_link)) => ApiResponse::Playlists(playlists, total, next_link),
+                Err(e) => ApiResponse::Error(format!("playlists: {e}")),
             }
         }
 
@@ -238,14 +212,27 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
             }
         }
 
-        ApiRequest::LoadPlaylistTracks { uuid, offset } => {
-            match client.get_playlist_tracks(&uuid, offset, 100).await {
-                Ok(page) => ApiResponse::PlaylistTracks {
-                    uuid,
-                    tracks: page.items,
-                    total: page.total,
-                },
-                Err(e) => ApiResponse::Error(e.to_string()),
+        ApiRequest::FetchPlaylistArt { uuid } => {
+            match client.get_playlist_cover_art(&uuid).await {
+                Ok(Some(url)) => {
+                    tracing::debug!("Fetching playlist art from: {}", url);
+                    match client.fetch_bytes(&url).await {
+                        Ok(data) => ApiResponse::PlaylistArt { uuid, image_data: data },
+                        Err(e) => ApiResponse::Error(format!("playlist art: {e}")),
+                    }
+                }
+                Ok(None) => {
+                    tracing::debug!("No playlist cover art found for: {}", uuid);
+                    ApiResponse::PlaylistArt { uuid, image_data: Vec::new() }
+                }
+                Err(e) => ApiResponse::Error(format!("playlist cover art: {e}")),
+            }
+        }
+
+        ApiRequest::LoadPlaylistDetails { uuid, next_link } => {
+            match client.get_playlist_v2(&uuid, next_link).await {
+                Ok((playlist, tracks, next_link)) => ApiResponse::PlaylistDetails { playlist, tracks, next_link },
+                Err(e) => ApiResponse::Error(format!("playlist details: {e}")),
             }
         }
 

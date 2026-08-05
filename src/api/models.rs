@@ -188,9 +188,6 @@ pub struct Playlist {
     pub title: String,
     #[serde(rename = "numberOfTracks", default)]
     pub number_of_tracks: Option<u32>,
-    /// Creation date returned by the API for owned playlists.
-    #[serde(default)]
-    pub created: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default, skip_deserializing)]
@@ -208,14 +205,6 @@ impl Playlist {
     pub fn share_url(&self) -> String {
         format!("https://tidal.com/browse/playlist/{}", self.uuid)
     }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct FavoritePlaylistEntry {
-    pub created: Option<String>,
-    // Tidal uses "playlist" here; every other favorites endpoint uses "item".
-    #[serde(alias = "item")]
-    pub playlist: Playlist,
 }
 
 // ── Search ────────────────────────────────────────────────────────────────────

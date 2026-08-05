@@ -53,11 +53,15 @@ impl App {
                     .min(self.playlists.items.len().saturating_sub(1));
             }
 
-            ApiResponse::Playlists(items, total) => {
+            ApiResponse::Playlists(items, total, next_link) => {
                 self.playlists.append(items, total);
+                self.playlists.exhausted = next_link.is_none();
+                self.playlists.pagination_cursor = next_link;
                 if self.playlists_sort.is_none() {
                     self.playlists.items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
                 }
+                tracing::debug!("Playlists response: {} playlists, total: {}, exhausted: {}",
+                    self.playlists.items.len(), total, self.playlists.exhausted);
             }
 
             ApiResponse::Favorites(items, total, next_link) => {
@@ -189,6 +193,15 @@ impl App {
                 }
             }
 
+            ApiResponse::PlaylistArt { uuid, image_data } => {
+                if let Some(View::PlaylistDetail(detail)) = self.view_stack.last_mut() {
+                    if detail.playlist.uuid == uuid && !image_data.is_empty() {
+                        detail.art_bytes = Some(image_data);
+                    }
+                    detail.art_loading = false;
+                }
+            }
+
             ApiResponse::ArtistBio { artist_id, text } => {
                 if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
                     if detail.artist.id == artist_id {
@@ -198,18 +211,27 @@ impl App {
                 }
             }
 
-            ApiResponse::PlaylistTracks { uuid, tracks, total } => {
+            ApiResponse::PlaylistDetails { playlist, tracks, next_link } => {
+                let uuid = playlist.uuid.clone();
+                let total = playlist.number_of_tracks.unwrap_or(0);
+                tracing::debug!("PlaylistDetails response: uuid={}, tracks_in_response={}, total={}, has_next_link={}",
+                    uuid, tracks.len(), total, next_link.is_some());
+
                 // 1. Update the detail view while it's open.
                 if let Some(View::PlaylistDetail(detail)) = self.view_stack.last_mut() {
                     if detail.playlist.uuid == uuid {
+                        detail.playlist = playlist.clone();
                         detail.tracks.append(tracks.clone(), total);
+                        detail.tracks.exhausted = next_link.is_none();
+                        detail.pagination_cursor = next_link;
+                        tracing::debug!("Playlist details loaded: {}, tracks: {}, exhausted: {}", detail.playlist.title, detail.tracks.items.len(), detail.tracks.exhausted);
+
+                        // Fetch playlist cover art
+                        let _ = self.api_tx.send(ApiRequest::FetchPlaylistArt { uuid: uuid.clone() });
                     }
                 }
 
-                // 2. Eagerly request the next page (no waiting for the user to scroll).
-                self.load_more_playlist_tracks();
-
-                // 3. Extend the live queue if we're playing from this playlist.
+                // 2. Extend the live queue if we're playing from this playlist.
                 let is_source = self.now_playing.source_playlist_uuid.as_deref() == Some(&uuid);
                 if is_source {
                     let qi = self.now_playing.queue_index;
@@ -235,17 +257,48 @@ impl App {
                             self.now_playing.queue.len() as u32;
                     }
 
-                    // If the detail view is gone, keep firing page requests ourselves.
-                    let detail_open = if let Some(View::PlaylistDetail(d)) = self.view_stack.last() {
-                        d.playlist.uuid == uuid
+                    if old_queue_len <= qi + 1 {
+                        if let Some(next) = self.now_playing.queue.get(qi + 1) {
+                            let _ = self.api_tx.send(ApiRequest::ResolveStreamUrl {
+                                track_id: next.id,
+                            });
+                        }
+                    }
+                }
+            }
+
+            ApiResponse::PlaylistTracks { uuid, tracks, total } => {
+                // 1. Update the detail view while it's open.
+                if let Some(View::PlaylistDetail(detail)) = self.view_stack.last_mut() {
+                    if detail.playlist.uuid == uuid {
+                        detail.tracks.append(tracks.clone(), total);
+                    }
+                }
+
+                // 2. Extend the live queue if we're playing from this playlist.
+                let is_source = self.now_playing.source_playlist_uuid.as_deref() == Some(&uuid);
+                if is_source {
+                    let qi = self.now_playing.queue_index;
+                    let old_queue_len = self.now_playing.queue.len();
+
+                    if self.now_playing.shuffle {
+                        self.now_playing.original_queue.extend(tracks.clone());
+                        use rand::Rng;
+                        let mut rng = rand::thread_rng();
+                        for track in tracks {
+                            let pos = if self.now_playing.queue.len() > qi + 1 {
+                                rng.gen_range(qi + 1..=self.now_playing.queue.len())
+                            } else {
+                                self.now_playing.queue.len()
+                            };
+                            self.now_playing.queue.insert(pos, track);
+                        }
+                        self.now_playing.source_playlist_next_offset =
+                            self.now_playing.original_queue.len() as u32;
                     } else {
-                        false
-                    };
-                    if !detail_open && self.now_playing.source_playlist_next_offset < total {
-                        let _ = self.api_tx.send(ApiRequest::LoadPlaylistTracks {
-                            uuid,
-                            offset: self.now_playing.source_playlist_next_offset,
-                        });
+                        self.now_playing.queue.extend(tracks);
+                        self.now_playing.source_playlist_next_offset =
+                            self.now_playing.queue.len() as u32;
                     }
 
                     if old_queue_len <= qi + 1 {

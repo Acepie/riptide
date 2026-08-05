@@ -119,6 +119,9 @@ pub struct ArtistDetail {
 pub struct PlaylistDetail {
     pub playlist: Playlist,
     pub tracks: StatefulList<Track>,
+    pub art_bytes: Option<Vec<u8>>,
+    pub art_loading: bool,
+    pub pagination_cursor: Option<String>,
 }
 
 // ── Home tab ──────────────────────────────────────────────────────────────────

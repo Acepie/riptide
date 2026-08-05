@@ -505,7 +505,7 @@ fn render_content(f: &mut Frame, app: &App, area: Rect) {
                 return;
             }
             View::PlaylistDetail(detail) => {
-                render_track_list(f, app, &detail.tracks.items, detail.tracks.selected, true, area, &detail.playlist.title);
+                render_playlist_detail(f, app, detail, area);
                 return;
             }
             View::AlbumDetail(detail) => {
@@ -527,6 +527,7 @@ fn render_content(f: &mut Frame, app: &App, area: Rect) {
             true,
             area,
             "Favorites",
+            Some(app.favorites.total),
         ),
         Tab::Search => render_search_results(f, app, area),
     }
@@ -661,7 +662,13 @@ fn render_artist_list(f: &mut Frame, app: &App, area: Rect) {
         .title(if loading {
             format!(" Artists {spinner} ")
         } else {
-            format!(" Artists ({}) ", app.artists.total)
+            let loaded = app.artists.items.len();
+            let total = app.artists.total as usize;
+            if loaded == total {
+                format!(" Artists ({}) ", loaded)
+            } else {
+                format!(" Artists ({}/{}) ", loaded, total)
+            }
         })
         .borders(Borders::TOP)
         .border_style(Style::default().fg(ACCENT));
@@ -707,7 +714,13 @@ fn render_fav_albums_list(f: &mut Frame, app: &App, area: Rect) {
         .title(if loading {
             format!(" Albums {spinner} ")
         } else {
-            format!(" Albums ({}) ", app.fav_albums.total)
+            let loaded = app.fav_albums.items.len();
+            let total = app.fav_albums.total as usize;
+            if loaded == total {
+                format!(" Albums ({}) ", loaded)
+            } else {
+                format!(" Albums ({}/{}) ", loaded, total)
+            }
         })
         .borders(Borders::TOP)
         .border_style(Style::default().fg(ACCENT));
@@ -1164,7 +1177,13 @@ fn render_playlist_list(f: &mut Frame, app: &App, area: Rect) {
         .title(if loading {
             format!(" Playlists {spinner} ")
         } else {
-            format!(" Playlists ({}) ", app.playlists.total)
+            let loaded = app.playlists.items.len();
+            let total = app.playlists.total as usize;
+            if loaded == total {
+                format!(" Playlists ({}) ", loaded)
+            } else {
+                format!(" Playlists ({}/{}) ", loaded, total)
+            }
         })
         .borders(Borders::TOP)
         .border_style(Style::default().fg(ACCENT));
@@ -1214,9 +1233,16 @@ fn render_track_list(
     focused: bool,
     area: Rect,
     title: &str,
+    total: Option<u32>,
 ) {
+    let loaded = tracks.len();
+    let title_str = match total {
+        Some(t) if loaded < t as usize => format!(" {title} ({}/{}) ", loaded, t),
+        Some(_) => format!(" {title} ({}) ", loaded),
+        None => format!(" {title} ({}) ", loaded),
+    };
     let block = Block::default()
-        .title(format!(" {title} ({}) ", tracks.len()))
+        .title(title_str)
         .borders(Borders::TOP)
         .border_style(Style::default().fg(ACCENT));
 
@@ -1355,13 +1381,110 @@ fn render_album_detail(f: &mut Frame, app: &App, detail: &crate::app::AlbumDetai
     f.render_widget(info, header_cols[1]);
 
     // ── Track list (full right column) ────────────────────────────────────────
-    let spinner = spinner_char(app.tick);
     let title = if detail.tracks.loading {
-        format!(" Tracks {spinner} ")
+        format!("Tracks {}", spinner_char(app.tick))
     } else {
-        format!(" Tracks ({}) ", detail.tracks.items.len())
+        "Tracks".to_string()
     };
-    render_track_list(f, app, &detail.tracks.items, detail.tracks.selected, true, cols[1], &title);
+    render_track_list(f, app, &detail.tracks.items, detail.tracks.selected, true, cols[1], &title, None);
+}
+
+fn render_playlist_detail(f: &mut Frame, app: &App, detail: &crate::app::PlaylistDetail, area: Rect) {
+    // Left column: cover art (top) + description (below).  Right column: full-height track list.
+    let art_cols = (area.width / 4).max(10);
+    let art_rows = (art_cols / 2).max(5).min(area.height.saturating_sub(7)); // cap so metadata fits
+    let art_box_h = art_rows + 2; // +2 borders
+    let left_col_w = art_cols + 2;
+
+    // Horizontal split: left sidebar | tracks
+    let cols = Layout::horizontal([
+        Constraint::Length(left_col_w),
+        Constraint::Min(0),
+    ])
+    .split(area);
+
+    // Left sidebar: cover art (fixed) + description (remainder)
+    let left_rows = Layout::vertical([
+        Constraint::Length(art_box_h),
+        Constraint::Min(0),
+    ])
+    .split(cols[0]);
+
+    // ── Playlist cover art ─────────────────────────────────────────────────────────
+    let art_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(DIM));
+    let art_inner = art_block.inner(left_rows[0]);
+    f.render_widget(art_block, left_rows[0]);
+
+    if let Some(bytes) = &detail.art_bytes {
+        render_image(f, bytes, art_inner);
+    } else if detail.art_loading {
+        let spinner = spinner_char(app.tick);
+        f.render_widget(
+            Paragraph::new(format!("{spinner}"))
+                .style(Style::default().fg(DIM))
+                .alignment(Alignment::Center),
+            art_inner,
+        );
+    } else {
+        let ch: String = detail.playlist.title.chars().next().unwrap_or('?').to_uppercase().collect();
+        f.render_widget(
+            Paragraph::new(ch)
+                .style(Style::default().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD))
+                .alignment(Alignment::Center),
+            art_inner,
+        );
+    }
+
+    // ── Playlist description ───────────────────────────────────────────────────────
+    let desc_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(DIM));
+    let desc_inner = desc_block.inner(left_rows[1]);
+    f.render_widget(desc_block, left_rows[1]);
+
+    if desc_inner.height == 0 {
+        // Space for drawing tracks on right
+    } else {
+        // Playlist name at the top.
+        f.render_widget(
+            Paragraph::new(detail.playlist.title.as_str())
+                .style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+                .alignment(Alignment::Center),
+            Rect {
+                x: desc_inner.x,
+                y: desc_inner.y,
+                width: desc_inner.width,
+                height: 1,
+            },
+        );
+
+        // Description (scrollable if there's more room).
+        if desc_inner.height > 2 {
+            let desc_area = Rect {
+                x: desc_inner.x,
+                y: desc_inner.y + 1,
+                width: desc_inner.width,
+                height: desc_inner.height - 1,
+            };
+            let desc_text = detail.playlist.description.as_deref().unwrap_or("No description");
+            f.render_widget(
+                Paragraph::new(desc_text)
+                    .style(Style::default().fg(Color::White))
+                    .wrap(Wrap { trim: true }),
+                desc_area,
+            );
+        }
+    }
+
+    // ── Tracks list ────────────────────────────────────────────────────────────────
+    let title = if detail.tracks.loading {
+        format!("Tracks {}", spinner_char(app.tick))
+    } else {
+        "Tracks".to_string()
+    };
+    render_track_list(f, app, &detail.tracks.items, detail.tracks.selected, true, cols[1], &title, detail.playlist.number_of_tracks);
 }
 
 // ── Search results (three-pane layout) ───────────────────────────────────────

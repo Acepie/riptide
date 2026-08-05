@@ -22,7 +22,7 @@ impl App {
     pub fn load_playlists(&mut self) {
         if self.playlists.loading || self.playlists.exhausted { return; }
         self.playlists.loading = true;
-        let _ = self.api_tx.send(ApiRequest::LoadPlaylists { offset: self.playlists.next_offset });
+        let _ = self.api_tx.send(ApiRequest::LoadPlaylists { next_link: self.playlists.pagination_cursor.clone() });
     }
 
     pub fn load_favorites(&mut self) {
@@ -49,9 +49,9 @@ impl App {
         if let Some(View::PlaylistDetail(detail)) = self.view_stack.last_mut() {
             if !detail.tracks.loading && !detail.tracks.exhausted {
                 let uuid = detail.playlist.uuid.clone();
-                let offset = detail.tracks.next_offset;
+                let next_link = detail.pagination_cursor.clone();
                 detail.tracks.loading = true;
-                let _ = self.api_tx.send(ApiRequest::LoadPlaylistTracks { uuid, offset });
+                let _ = self.api_tx.send(ApiRequest::LoadPlaylistDetails { uuid, next_link });
             }
         }
     }
