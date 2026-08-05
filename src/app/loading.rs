@@ -16,7 +16,7 @@ impl App {
     pub fn load_fav_albums(&mut self) {
         if self.fav_albums.loading || self.fav_albums.exhausted { return; }
         self.fav_albums.loading = true;
-        let _ = self.api_tx.send(ApiRequest::LoadFavAlbums { offset: self.fav_albums.next_offset });
+        let _ = self.api_tx.send(ApiRequest::LoadFavAlbums { next_link: self.fav_albums.pagination_cursor.clone() });
     }
 
     pub fn load_playlists(&mut self) {

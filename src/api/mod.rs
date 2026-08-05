@@ -18,12 +18,11 @@ pub enum ApiRequest {
     LoadArtists { next_link: Option<String> },
     LoadPlaylists { offset: u32 },
     LoadFavorites { next_link: Option<String> },
-    LoadFavAlbums { offset: u32 },
+    LoadFavAlbums { next_link: Option<String> },
     LoadArtistTopTracks { artist_id: u64, next_link: Option<String> },
     LoadArtistDetails { artist_id: u64 },
     LoadArtistBio { artist_id: u64 },
-    LoadAlbum { album_id: u64 },
-    LoadAlbumTracks { album_id: u64 },
+    LoadAlbumDetails { album_id: u64 },
     FetchAlbumArt { album_id: u64, cover_id: String },
     FetchArtistArt { artist_id: u64, picture_id: String },
     LoadPlaylistTracks { uuid: String, offset: u32 },
@@ -54,8 +53,7 @@ pub enum ApiResponse {
     Favorites(Vec<Track>, u32, Option<String>),
     ArtistTopTracks { artist_id: u64, tracks: Vec<Track>, next_link: Option<String> },
     ArtistDetails { artist_id: u64, albums: Vec<Album>, eps: Vec<Album>, singles: Vec<Album>, next_link: Option<String>, profile_art: Option<String> },
-    AlbumLoaded { album: Album },
-    AlbumTracks { album_id: u64, tracks: Vec<Track> },
+    AlbumDetails { album: Album, tracks: Vec<Track> },
     AlbumArt { album_id: u64, image_data: Vec<u8> },
     ArtistArt { artist_id: u64, image_data: Vec<u8> },
     ArtistBio { artist_id: u64, text: String },
@@ -73,7 +71,7 @@ pub enum ApiResponse {
     ArtistFollowed,
     FavoriteRemoved { track_id: u64 },
     ArtistUnfollowed { artist_id: u64 },
-    FavAlbums(Vec<Album>, u32),
+    FavAlbums(Vec<Album>, u32, Option<String>),
     AlbumFavorited,
     AlbumUnfavorited { album_id: u64 },
     PlaylistSaved,
@@ -165,15 +163,8 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
             }
         }
 
-        ApiRequest::LoadFavAlbums { offset } => match client.get_favorite_albums(offset, 50).await {
-            Ok(page) => {
-                let albums = page.items.into_iter().map(|e| {
-                    let mut item = e.item;
-                    item.added_at = e.created;
-                    item
-                }).collect();
-                ApiResponse::FavAlbums(albums, page.total)
-            }
+        ApiRequest::LoadFavAlbums { next_link } => match client.get_favorite_albums_v2(next_link).await {
+            Ok((albums, total, next_link)) => ApiResponse::FavAlbums(albums, total, next_link),
             Err(e) => ApiResponse::Error(e.to_string()),
         },
 
@@ -215,17 +206,10 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
             ApiResponse::ArtistBio { artist_id, text }
         }
 
-        ApiRequest::LoadAlbum { album_id } => {
-            match client.get_album(album_id).await {
-                Ok(album) => ApiResponse::AlbumLoaded { album },
-                Err(e) => ApiResponse::Error(format!("album: {e}")),
-            }
-        }
-
-        ApiRequest::LoadAlbumTracks { album_id } => {
-            match client.get_album_tracks(album_id).await {
-                Ok(page) => ApiResponse::AlbumTracks { album_id, tracks: page.items },
-                Err(e) => ApiResponse::Error(format!("album tracks: {e}")),
+        ApiRequest::LoadAlbumDetails { album_id } => {
+            match client.get_album_v2(album_id).await {
+                Ok((album, tracks, _next_link)) => ApiResponse::AlbumDetails { album, tracks },
+                Err(e) => ApiResponse::Error(format!("album details: {e}")),
             }
         }
 

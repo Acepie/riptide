@@ -18,16 +18,20 @@ impl App {
                 }
             }
 
-            ApiResponse::FavAlbums(items, total) => {
+            ApiResponse::FavAlbums(items, total, next_link) => {
                 let existing_ids: std::collections::HashSet<u64> =
                     self.fav_albums.items.iter().map(|a| a.id).collect();
                 let unique: Vec<Album> = items.into_iter()
                     .filter(|a| !existing_ids.contains(&a.id))
                     .collect();
                 self.fav_albums.append(unique, total);
+                self.fav_albums.exhausted = next_link.is_none();
+                self.fav_albums.pagination_cursor = next_link;
                 if self.fav_albums_sort.is_none() {
                     self.fav_albums.items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
                 }
+                tracing::debug!("FavAlbums response: {} albums, total: {}, exhausted: {}",
+                    self.fav_albums.items.len(), total, self.fav_albums.exhausted);
                 self.load_fav_albums();
             }
 
@@ -137,20 +141,26 @@ impl App {
                 }
             }
 
-            ApiResponse::AlbumLoaded { album } => {
+            ApiResponse::AlbumDetails { album, tracks } => {
                 if let Some(View::AlbumDetail(detail)) = self.view_stack.last_mut() {
                     if detail.album.id == album.id {
                         detail.album = album;
-                    }
-                }
-            }
-
-            ApiResponse::AlbumTracks { album_id, tracks } => {
-                if let Some(View::AlbumDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.album.id == album_id {
                         let n = tracks.len() as u32;
                         detail.tracks.append(tracks, n);
                         detail.tracks.exhausted = true;
+
+                        // If we got cover art from v2 API, fetch it
+                        if let Some(cover_id) = &detail.album.cover {
+                            let _ = self.api_tx.send(ApiRequest::FetchAlbumArt {
+                                album_id: detail.album.id,
+                                cover_id: cover_id.clone(),
+                            });
+                        } else {
+                            // No cover art available, stop loading
+                            detail.art_loading = false;
+                        }
+
+                        tracing::debug!("Album details loaded: {}, tracks: {}", detail.album.title, detail.tracks.items.len());
                     }
                 }
             }
