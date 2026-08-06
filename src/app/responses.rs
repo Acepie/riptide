@@ -313,13 +313,37 @@ impl App {
 
             ApiResponse::SearchResults(results) => {
                 self.search.loading = false;
+                self.search.artists_total = results.artists.as_ref().map(|p| p.total).unwrap_or(0);
+                self.search.tracks_total = results.tracks.as_ref().map(|p| p.total).unwrap_or(0);
+                self.search.playlists_total = results.playlists.as_ref().map(|p| p.total).unwrap_or(0);
                 self.search.tracks   = results.tracks.map(|p| p.items).unwrap_or_default();
                 self.search.artists  = results.artists.map(|p| p.items).unwrap_or_default();
                 self.search.playlists = results.playlists.map(|p| p.items).unwrap_or_default();
+                self.search.artists_cursor = results.artists_cursor;
+                self.search.tracks_cursor = results.tracks_cursor;
+                self.search.playlists_cursor = results.playlists_cursor;
                 self.search.track_sel = 0;
                 self.search.artist_sel = 0;
                 self.search.playlist_sel = 0;
                 self.search.pane = SearchPane::Tracks;
+            }
+
+            ApiResponse::MoreSearchArtists { artists, cursor } => {
+                self.search.artists_loading = false;
+                self.search.artists.extend(artists);
+                self.search.artists_cursor = cursor;
+            }
+
+            ApiResponse::MoreSearchTracks { tracks, cursor } => {
+                self.search.tracks_loading = false;
+                self.search.tracks.extend(tracks);
+                self.search.tracks_cursor = cursor;
+            }
+
+            ApiResponse::MoreSearchPlaylists { playlists, cursor } => {
+                self.search.playlists_loading = false;
+                self.search.playlists.extend(playlists);
+                self.search.playlists_cursor = cursor;
             }
 
             ApiResponse::StreamUrl { track_id, url } => {

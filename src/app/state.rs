@@ -210,6 +210,15 @@ pub struct SearchState {
     pub artist_sel: usize,
     pub playlist_sel: usize,
     pub loading: bool,
+    pub artists_cursor: Option<String>,
+    pub tracks_cursor: Option<String>,
+    pub playlists_cursor: Option<String>,
+    pub artists_loading: bool,
+    pub tracks_loading: bool,
+    pub playlists_loading: bool,
+    pub artists_total: u32,
+    pub tracks_total: u32,
+    pub playlists_total: u32,
 }
 
 impl Default for SearchState {
@@ -225,6 +234,15 @@ impl Default for SearchState {
             artist_sel: 0,
             playlist_sel: 0,
             loading: false,
+            artists_cursor: None,
+            tracks_cursor: None,
+            playlists_cursor: None,
+            artists_loading: false,
+            tracks_loading: false,
+            playlists_loading: false,
+            artists_total: 0,
+            tracks_total: 0,
+            playlists_total: 0,
         }
     }
 }

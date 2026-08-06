@@ -56,6 +56,42 @@ impl App {
         }
     }
 
+    pub fn load_more_search_artists(&mut self) {
+        if let Some(cursor) = self.search.artists_cursor.clone() {
+            if !self.search.artists_loading {
+                self.search.artists_loading = true;
+                let _ = self.api_tx.send(ApiRequest::LoadMoreSearchArtists {
+                    query: self.search.query.clone(),
+                    cursor,
+                });
+            }
+        }
+    }
+
+    pub fn load_more_search_tracks(&mut self) {
+        if let Some(cursor) = self.search.tracks_cursor.clone() {
+            if !self.search.tracks_loading {
+                self.search.tracks_loading = true;
+                let _ = self.api_tx.send(ApiRequest::LoadMoreSearchTracks {
+                    query: self.search.query.clone(),
+                    cursor,
+                });
+            }
+        }
+    }
+
+    pub fn load_more_search_playlists(&mut self) {
+        if let Some(cursor) = self.search.playlists_cursor.clone() {
+            if !self.search.playlists_loading {
+                self.search.playlists_loading = true;
+                let _ = self.api_tx.send(ApiRequest::LoadMoreSearchPlaylists {
+                    query: self.search.query.clone(),
+                    cursor,
+                });
+            }
+        }
+    }
+
     pub(crate) fn fetch_now_playing_metadata(&mut self) {
         self.fetch_now_playing_art();
         self.fetch_lyrics();

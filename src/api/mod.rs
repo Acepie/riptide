@@ -29,6 +29,9 @@ pub enum ApiRequest {
     LoadPlaylistDetails { uuid: String, next_link: Option<String> },
     LoadMixTracks { uuid: String, offset: u32 },
     Search { query: String },
+    LoadMoreSearchArtists { query: String, cursor: String },
+    LoadMoreSearchTracks { query: String, cursor: String },
+    LoadMoreSearchPlaylists { query: String, cursor: String },
     ResolveStreamUrl { track_id: u64 },
     FetchLyrics { track_id: u64 },
     FavoriteTrack { track_id: u64 },
@@ -62,6 +65,9 @@ pub enum ApiResponse {
     PlaylistDetails { playlist: Playlist, tracks: Vec<Track>, next_link: Option<String> },
     PlaylistTracks { uuid: String, tracks: Vec<Track>, total: u32 },
     SearchResults(Box<SearchResponse>),
+    MoreSearchArtists { artists: Vec<Artist>, cursor: Option<String> },
+    MoreSearchTracks { tracks: Vec<Track>, cursor: Option<String> },
+    MoreSearchPlaylists { playlists: Vec<Playlist>, cursor: Option<String> },
     StreamUrl { track_id: u64, url: String },
     Lyrics {
         track_id: u64,
@@ -249,6 +255,21 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
 
         ApiRequest::Search { query } => match client.search(&query, 20).await {
             Ok(results) => ApiResponse::SearchResults(Box::new(results)),
+            Err(e) => ApiResponse::Error(e.to_string()),
+        },
+
+        ApiRequest::LoadMoreSearchArtists { query: _query, cursor } => match client.search_more_artists(&cursor).await {
+            Ok((artists, cursor)) => ApiResponse::MoreSearchArtists { artists, cursor },
+            Err(e) => ApiResponse::Error(e.to_string()),
+        },
+
+        ApiRequest::LoadMoreSearchTracks { query: _query, cursor } => match client.search_more_tracks(&cursor).await {
+            Ok((tracks, cursor)) => ApiResponse::MoreSearchTracks { tracks, cursor },
+            Err(e) => ApiResponse::Error(e.to_string()),
+        },
+
+        ApiRequest::LoadMoreSearchPlaylists { query: _query, cursor } => match client.search_more_playlists(&cursor).await {
+            Ok((playlists, cursor)) => ApiResponse::MoreSearchPlaylists { playlists, cursor },
             Err(e) => ApiResponse::Error(e.to_string()),
         },
 

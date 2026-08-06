@@ -214,6 +214,12 @@ pub struct SearchResponse {
     pub artists: Option<Page<Artist>>,
     pub tracks: Option<Page<Track>>,
     pub playlists: Option<Page<Playlist>>,
+    #[serde(skip)]
+    pub artists_cursor: Option<String>,
+    #[serde(skip)]
+    pub tracks_cursor: Option<String>,
+    #[serde(skip)]
+    pub playlists_cursor: Option<String>,
 }
 
 // ── Artist bio ────────────────────────────────────────────────────────────────

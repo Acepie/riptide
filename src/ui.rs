@@ -1576,8 +1576,9 @@ fn render_search_results(f: &mut Frame, app: &App, area: Rect) {
 fn render_search_pane_tracks(f: &mut Frame, app: &App, area: Rect) {
     let active = app.search.pane == SearchPane::Tracks;
     let border_style = if active { Style::default().fg(ACCENT) } else { Style::default().fg(DIM) };
+    let suffix = if app.search.tracks_cursor.is_some() { "+" } else { "" };
     let block = Block::default()
-        .title(format!(" Tracks ({}) ", app.search.tracks.len()))
+        .title(format!(" Tracks ({}{}) ", app.search.tracks.len(), suffix))
         .borders(Borders::ALL)
         .border_style(border_style);
     let inner = block.inner(area);
@@ -1630,8 +1631,9 @@ fn render_search_pane_tracks(f: &mut Frame, app: &App, area: Rect) {
 fn render_search_pane_artists(f: &mut Frame, app: &App, area: Rect) {
     let active = app.search.pane == SearchPane::Artists;
     let border_style = if active { Style::default().fg(ACCENT) } else { Style::default().fg(DIM) };
+    let suffix = if app.search.artists_cursor.is_some() { "+" } else { "" };
     let block = Block::default()
-        .title(format!(" Artists ({}) ", app.search.artists.len()))
+        .title(format!(" Artists ({}{}) ", app.search.artists.len(), suffix))
         .borders(Borders::ALL)
         .border_style(border_style);
     let inner = block.inner(area);
@@ -1670,8 +1672,9 @@ fn render_search_pane_artists(f: &mut Frame, app: &App, area: Rect) {
 fn render_search_pane_playlists(f: &mut Frame, app: &App, area: Rect) {
     let active = app.search.pane == SearchPane::Playlists;
     let border_style = if active { Style::default().fg(ACCENT) } else { Style::default().fg(DIM) };
+    let suffix = if app.search.playlists_cursor.is_some() { "+" } else { "" };
     let block = Block::default()
-        .title(format!(" Playlists ({}) ", app.search.playlists.len()))
+        .title(format!(" Playlists ({}{}) ", app.search.playlists.len(), suffix))
         .borders(Borders::ALL)
         .border_style(border_style);
     let inner = block.inner(area);

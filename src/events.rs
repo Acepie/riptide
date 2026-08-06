@@ -614,7 +614,26 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                     app.load_favorites();
                 }
             }
-            Tab::Search => app.search.pane_next(),
+            Tab::Search => {
+                app.search.pane_next();
+                match app.search.pane {
+                    SearchPane::Artists => {
+                        if app.search.artist_sel >= app.search.artists.len().saturating_sub(10) {
+                            app.load_more_search_artists();
+                        }
+                    }
+                    SearchPane::Tracks => {
+                        if app.search.track_sel >= app.search.tracks.len().saturating_sub(10) {
+                            app.load_more_search_tracks();
+                        }
+                    }
+                    SearchPane::Playlists => {
+                        if app.search.playlist_sel >= app.search.playlists.len().saturating_sub(10) {
+                            app.load_more_search_playlists();
+                        }
+                    }
+                }
+            }
         },
         KeyCode::Left | KeyCode::Char('h') if app.current_tab == Tab::Home => {
             use crate::app::HomeSectionFocus;
