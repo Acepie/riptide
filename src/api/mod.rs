@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod client;
 pub mod models;
+pub mod radio;
 
 use std::sync::Arc;
 use tokio::sync::mpsc;
