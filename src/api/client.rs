@@ -2359,12 +2359,9 @@ impl ApiClient {
         }
 
         let mut combined_resp: serde_json::Value = serde_json::from_str(&body)?;
-        tracing::debug!("Initial search response received with artists");
-
         // Collect artist IDs (first 40 items / 2 pages)
         let mut artist_ids = Vec::new();
         let mut artists_cursor: Option<String> = None;
-        tracing::debug!("Looking for artists relationship link...");
         if let Some(artists_link) = combined_resp.get("data")
             .and_then(|d| d.get("relationships"))
             .and_then(|r| r.get("artists"))
@@ -2372,7 +2369,6 @@ impl ApiClient {
             .and_then(|l| l.get("self"))
             .and_then(|v| v.as_str())
         {
-            tracing::debug!("Found artists relationship link, collecting artist IDs...");
             let mut current_link = Some(artists_link.to_string());
             let mut page_count = 0;
             while let Some(link) = current_link {
@@ -2416,15 +2412,11 @@ impl ApiClient {
                     break;
                 }
             }
-            tracing::debug!("Collected {} artist IDs, cursor: {}", artist_ids.len(), artists_cursor.is_some());
-        } else {
-            tracing::debug!("No artists relationship link found");
         }
 
         // Collect track IDs (first 40 items / 2 pages)
         let mut track_ids = Vec::new();
         let mut tracks_cursor: Option<String> = None;
-        tracing::debug!("Looking for tracks relationship link...");
         if let Some(tracks_link) = combined_resp.get("data")
             .and_then(|d| d.get("relationships"))
             .and_then(|r| r.get("tracks"))
@@ -2432,7 +2424,6 @@ impl ApiClient {
             .and_then(|l| l.get("self"))
             .and_then(|v| v.as_str())
         {
-            tracing::debug!("Found tracks relationship link, collecting track IDs...");
             let mut current_link = Some(tracks_link.to_string());
             let mut page_count = 0;
             while let Some(link) = current_link {
@@ -2476,15 +2467,11 @@ impl ApiClient {
                     break;
                 }
             }
-            tracing::debug!("Collected {} track IDs, cursor: {}", track_ids.len(), tracks_cursor.is_some());
-        } else {
-            tracing::debug!("No tracks relationship link found");
         }
 
         // Collect playlist IDs (first 40 items / 2 pages)
         let mut playlist_ids = Vec::new();
         let mut playlists_cursor: Option<String> = None;
-        tracing::debug!("Looking for playlists relationship link...");
         if let Some(playlists_link) = combined_resp.get("data")
             .and_then(|d| d.get("relationships"))
             .and_then(|r| r.get("playlists"))
@@ -2492,7 +2479,6 @@ impl ApiClient {
             .and_then(|l| l.get("self"))
             .and_then(|v| v.as_str())
         {
-            tracing::debug!("Found playlists relationship link, collecting playlist IDs...");
             let mut current_link = Some(playlists_link.to_string());
             let mut page_count = 0;
             while let Some(link) = current_link {
@@ -2536,13 +2522,10 @@ impl ApiClient {
                     break;
                 }
             }
-            tracing::debug!("Collected {} playlist IDs, cursor: {}", playlist_ids.len(), playlists_cursor.is_some());
         }
 
         // Bulk fetch all artists (batched in chunks of 20)
-        tracing::debug!("Artist IDs before bulk fetch: {}", artist_ids.len());
         for chunk in artist_ids.chunks(20) {
-            tracing::debug!("Bulk fetching {} artists", chunk.len());
             let mut query_params = vec![("countryCode", "US".to_string())];
             for id in chunk {
                 query_params.push(("filter[id]", id.clone()));
@@ -2596,9 +2579,7 @@ impl ApiClient {
         }
 
         // Bulk fetch all tracks with artist data (batched in chunks of 20)
-        tracing::debug!("Track IDs before bulk fetch: {}", track_ids.len());
         for chunk in track_ids.chunks(20) {
-            tracing::debug!("Bulk fetching {} tracks", chunk.len());
             let mut query_params = vec![("countryCode", "US".to_string()), ("include", "artists".to_string())];
             for id in chunk {
                 query_params.push(("filter[id]", id.clone()));
@@ -2652,9 +2633,7 @@ impl ApiClient {
         }
 
         // Bulk fetch all playlists (batched in chunks of 20)
-        tracing::debug!("Playlist IDs before bulk fetch: {}", playlist_ids.len());
         for chunk in playlist_ids.chunks(20) {
-            tracing::debug!("Bulk fetching {} playlists", chunk.len());
             let mut query_params = vec![("countryCode", "US".to_string())];
             for id in chunk {
                 query_params.push(("filter[id]", id.clone()));
@@ -3161,20 +3140,340 @@ impl ApiClient {
 
     // ── Radio ─────────────────────────────────────────────────────────────────
 
-    pub async fn get_track_radio(&self, track_id: u64, limit: u32) -> Result<Page<Track>> {
-        self.get(
-            &format!("/tracks/{track_id}/radio"),
-            &[("limit", limit.to_string())],
-        )
-        .await
+    pub async fn get_track_radio(&self, track_id: u64, _limit: u32) -> Result<Page<Track>> {
+        let token = self.token.read().await.clone();
+        let url = format!("{}/tracks/{}/relationships/radio", OPENAPI_BASE, track_id);
+
+        let res = self.http
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", token))
+            .header("Accept", "application/vnd.api+json")
+            .query(&[
+                ("countryCode", "US"),
+                ("include", "radio.items.artists,radio.items.albums"),
+            ])
+            .send()
+            .await?;
+
+        let status = res.status();
+        let body = res.text().await?;
+
+        if !status.is_success() {
+            tracing::error!("API error {} fetching track radio: {}", status, body);
+            anyhow::bail!("HTTP {}", status);
+        }
+
+        let api_resp: serde_json::Value = serde_json::from_str(&body)?;
+
+        // Extract tracks from the playlist's items relationship
+        let mut tracks = Vec::new();
+        let artist_map = build_artist_map(&api_resp);
+        let mut album_map = HashMap::new();
+
+        if let Some(included) = api_resp.get("included").and_then(|v| v.as_array()) {
+            tracing::debug!("Radio: processing {} included items", included.len());
+            for item in included {
+                if let Some(item_type) = item.get("type").and_then(|v| v.as_str()) {
+                    if item_type == "albums" {
+                        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                            tracing::debug!("Radio: found album {}", id);
+                            album_map.insert(id.to_string(), item.clone());
+                        }
+                    }
+                }
+            }
+            tracing::debug!("Radio: album_map has {} entries", album_map.len());
+        }
+
+        // Get playlist ID from data array
+        let playlist_cover_url: Option<String> = None;
+        if let Some(playlist_ref) = api_resp.get("data").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+            if let Some(playlist_id) = playlist_ref.get("id").and_then(|v| v.as_str()) {
+                // Find the actual playlist object in included array
+                if let Some(playlist_obj) = api_resp.get("included").and_then(|v| v.as_array()).and_then(|arr| {
+                    arr.iter().find(|item| {
+                        item.get("type").and_then(|v| v.as_str()) == Some("playlists")
+                            && item.get("id").and_then(|v| v.as_str()) == Some(playlist_id)
+                    })
+                }) {
+                    if let Some(items_rel) = playlist_obj.get("relationships")
+                        .and_then(|r| r.get("items"))
+                        .and_then(|i| i.get("data"))
+                        .and_then(|d| d.as_array())
+                    {
+                        tracing::debug!("Found {} items in playlist", items_rel.len());
+                for track_ref in items_rel {
+                    if let Some(track_id_str) = track_ref.get("id").and_then(|v| v.as_str()) {
+                        // Find track in included array
+                        if let Some(track_obj) = api_resp.get("included").and_then(|v| v.as_array()).and_then(|arr| {
+                            arr.iter().find(|item| {
+                                item.get("type").and_then(|v| v.as_str()) == Some("tracks")
+                                    && item.get("id").and_then(|v| v.as_str()) == Some(track_id_str)
+                            })
+                        }) {
+                            if let Some(attrs) = track_obj.get("attributes") {
+                                let title = attrs.get("title").and_then(|v| v.as_str()).unwrap_or("Unknown");
+                                let duration_str = attrs.get("duration").and_then(|v| v.as_str()).unwrap_or("PT0S");
+                                let duration = parse_iso_duration(duration_str);
+
+                                let album_id = if let Some(rels) = track_obj.get("relationships") {
+                                    rels.get("albums")
+                                        .and_then(|a| a.get("data"))
+                                        .and_then(|d| d.as_array())
+                                        .and_then(|arr| arr.first())
+                                        .and_then(|item| item.get("id"))
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("0")
+                                } else {
+                                    "0"
+                                };
+
+                                tracing::debug!("Radio: track {} looking for album {}, album_map size: {}", track_id_str, album_id, album_map.len());
+                                let album = if let Some(album_obj) = album_map.get(album_id) {
+                                    tracing::debug!("Radio: found album object for {}", album_id);
+                                    let cover_id = album_obj.get("relationships")
+                                        .and_then(|r| r.get("coverArt"))
+                                        .and_then(|c| c.get("data"))
+                                        .and_then(|d| d.as_array())
+                                        .and_then(|arr| arr.first())
+                                        .and_then(|c| c.get("id"))
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string());
+                                    tracing::debug!("Radio: album {} cover_id: {:?}", album_id, cover_id);
+
+                                    if let Some(album_attrs) = album_obj.get("attributes") {
+                                        Album {
+                                            id: album_id.parse().unwrap_or(0),
+                                            title: album_attrs.get("title").and_then(|v| v.as_str()).unwrap_or("Unknown").to_string(),
+                                            number_of_tracks: None,
+                                            release_date: album_attrs.get("releaseDate").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                                            cover: cover_id,
+                                            artist: None,
+                                            audio_quality: None,
+                                            media_metadata: None,
+                                            added_at: None,
+                                        }
+                                    } else {
+                                        Album {
+                                            id: album_id.parse().unwrap_or(0),
+                                            title: "Unknown".to_string(),
+                                            number_of_tracks: None,
+                                            release_date: None,
+                                            cover: cover_id,
+                                            artist: None,
+                                            audio_quality: None,
+                                            media_metadata: None,
+                                            added_at: None,
+                                        }
+                                    }
+                                } else {
+                                    Album {
+                                        id: album_id.parse().unwrap_or(0),
+                                        title: "Unknown".to_string(),
+                                        number_of_tracks: None,
+                                        release_date: None,
+                                        cover: None,
+                                        artist: None,
+                                        audio_quality: None,
+                                        media_metadata: None,
+                                        added_at: None,
+                                    }
+                                };
+
+                                let artists = extract_all_artists_from_track(track_obj, &artist_map);
+                                let track = Track {
+                                    id: track_id_str.parse().unwrap_or(0),
+                                    title: title.to_string(),
+                                    duration,
+                                    artist: artists.first().map(|a| a.clone()),
+                                    artists,
+                                    album,
+                                    audio_quality: None,
+                                    media_metadata: None,
+                                    added_at: None,
+                                };
+                                tracks.push(track);
+                            }
+                        }
+                    }
+                }
+            }
+            }
+        }
+        }
+
+        Ok(Page {
+            total: tracks.len() as u32,
+            items: tracks,
+        })
     }
 
-    pub async fn get_artist_radio(&self, artist_id: u64, limit: u32) -> Result<Page<Track>> {
-        self.get(
-            &format!("/artists/{artist_id}/radio"),
-            &[("limit", limit.to_string())],
-        )
-        .await
+    pub async fn get_artist_radio(&self, artist_id: u64, _limit: u32) -> Result<Page<Track>> {
+        let token = self.token.read().await.clone();
+        let url = format!("{}/artists/{}/relationships/radio", OPENAPI_BASE, artist_id);
+
+        let res = self.http
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", token))
+            .header("Accept", "application/vnd.api+json")
+            .query(&[
+                ("countryCode", "US"),
+                ("include", "radio.items.artists,radio.items.albums"),
+            ])
+            .send()
+            .await?;
+
+        let status = res.status();
+        let body = res.text().await?;
+
+        if !status.is_success() {
+            tracing::error!("API error {} fetching artist radio: {}", status, body);
+            anyhow::bail!("HTTP {}", status);
+        }
+
+        let api_resp: serde_json::Value = serde_json::from_str(&body)?;
+
+        // Extract tracks from the playlist's items relationship
+        let mut tracks = Vec::new();
+        let artist_map = build_artist_map(&api_resp);
+        let mut album_map = HashMap::new();
+
+        if let Some(included) = api_resp.get("included").and_then(|v| v.as_array()) {
+            tracing::debug!("Radio: processing {} included items", included.len());
+            for item in included {
+                if let Some(item_type) = item.get("type").and_then(|v| v.as_str()) {
+                    if item_type == "albums" {
+                        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                            tracing::debug!("Radio: found album {}", id);
+                            album_map.insert(id.to_string(), item.clone());
+                        }
+                    }
+                }
+            }
+            tracing::debug!("Radio: album_map has {} entries", album_map.len());
+        }
+
+        // Get playlist ID from data array
+        let playlist_cover_url: Option<String> = None;
+        if let Some(playlist_ref) = api_resp.get("data").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+            if let Some(playlist_id) = playlist_ref.get("id").and_then(|v| v.as_str()) {
+                // Find the actual playlist object in included array
+                if let Some(playlist_obj) = api_resp.get("included").and_then(|v| v.as_array()).and_then(|arr| {
+                    arr.iter().find(|item| {
+                        item.get("type").and_then(|v| v.as_str()) == Some("playlists")
+                            && item.get("id").and_then(|v| v.as_str()) == Some(playlist_id)
+                    })
+                }) {
+                    if let Some(items_rel) = playlist_obj.get("relationships")
+                        .and_then(|r| r.get("items"))
+                        .and_then(|i| i.get("data"))
+                        .and_then(|d| d.as_array())
+                    {
+                        tracing::debug!("Found {} items in playlist", items_rel.len());
+                for track_ref in items_rel {
+                    if let Some(track_id_str) = track_ref.get("id").and_then(|v| v.as_str()) {
+                        // Find track in included array
+                        if let Some(track_obj) = api_resp.get("included").and_then(|v| v.as_array()).and_then(|arr| {
+                            arr.iter().find(|item| {
+                                item.get("type").and_then(|v| v.as_str()) == Some("tracks")
+                                    && item.get("id").and_then(|v| v.as_str()) == Some(track_id_str)
+                            })
+                        }) {
+                            if let Some(attrs) = track_obj.get("attributes") {
+                                let title = attrs.get("title").and_then(|v| v.as_str()).unwrap_or("Unknown");
+                                let duration_str = attrs.get("duration").and_then(|v| v.as_str()).unwrap_or("PT0S");
+                                let duration = parse_iso_duration(duration_str);
+
+                                let album_id = if let Some(rels) = track_obj.get("relationships") {
+                                    rels.get("albums")
+                                        .and_then(|a| a.get("data"))
+                                        .and_then(|d| d.as_array())
+                                        .and_then(|arr| arr.first())
+                                        .and_then(|item| item.get("id"))
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("0")
+                                } else {
+                                    "0"
+                                };
+
+                                tracing::debug!("Radio: track {} looking for album {}, album_map size: {}", track_id_str, album_id, album_map.len());
+                                let album = if let Some(album_obj) = album_map.get(album_id) {
+                                    tracing::debug!("Radio: found album object for {}", album_id);
+                                    let cover_id = album_obj.get("relationships")
+                                        .and_then(|r| r.get("coverArt"))
+                                        .and_then(|c| c.get("data"))
+                                        .and_then(|d| d.as_array())
+                                        .and_then(|arr| arr.first())
+                                        .and_then(|c| c.get("id"))
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string());
+                                    tracing::debug!("Radio: album {} cover_id: {:?}", album_id, cover_id);
+
+                                    if let Some(album_attrs) = album_obj.get("attributes") {
+                                        Album {
+                                            id: album_id.parse().unwrap_or(0),
+                                            title: album_attrs.get("title").and_then(|v| v.as_str()).unwrap_or("Unknown").to_string(),
+                                            number_of_tracks: None,
+                                            release_date: album_attrs.get("releaseDate").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                                            cover: cover_id,
+                                            artist: None,
+                                            audio_quality: None,
+                                            media_metadata: None,
+                                            added_at: None,
+                                        }
+                                    } else {
+                                        Album {
+                                            id: album_id.parse().unwrap_or(0),
+                                            title: "Unknown".to_string(),
+                                            number_of_tracks: None,
+                                            release_date: None,
+                                            cover: cover_id,
+                                            artist: None,
+                                            audio_quality: None,
+                                            media_metadata: None,
+                                            added_at: None,
+                                        }
+                                    }
+                                } else {
+                                    Album {
+                                        id: album_id.parse().unwrap_or(0),
+                                        title: "Unknown".to_string(),
+                                        number_of_tracks: None,
+                                        release_date: None,
+                                        cover: None,
+                                        artist: None,
+                                        audio_quality: None,
+                                        media_metadata: None,
+                                        added_at: None,
+                                    }
+                                };
+
+                                let artists = extract_all_artists_from_track(track_obj, &artist_map);
+                                let track = Track {
+                                    id: track_id_str.parse().unwrap_or(0),
+                                    title: title.to_string(),
+                                    duration,
+                                    artist: artists.first().map(|a| a.clone()),
+                                    artists,
+                                    album,
+                                    audio_quality: None,
+                                    media_metadata: None,
+                                    added_at: None,
+                                };
+                                tracks.push(track);
+                            }
+                        }
+                    }
+                }
+            }
+            }
+        }
+        }
+
+        Ok(Page {
+            total: tracks.len() as u32,
+            items: tracks,
+        })
     }
 
     // ── Lyrics ───────────────────────────────────────────────────────────────

@@ -320,14 +320,20 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
             Err(e) => ApiResponse::Error(format!("remove playlist: {e}")),
         },
 
-        ApiRequest::TrackRadio { track_id } => match client.get_track_radio(track_id, 25).await {
-            Ok(page) => ApiResponse::RadioTracks { tracks: page.items },
-            Err(e) => ApiResponse::Error(format!("radio: {e}")),
+        ApiRequest::TrackRadio { track_id } => {
+            tracing::debug!("Starting track radio for track {}", track_id);
+            match client.get_track_radio(track_id, 25).await {
+                Ok(page) => ApiResponse::RadioTracks { tracks: page.items },
+                Err(e) => ApiResponse::Error(format!("radio: {e}")),
+            }
         },
 
-        ApiRequest::ArtistRadio { artist_id } => match client.get_artist_radio(artist_id, 25).await {
-            Ok(page) => ApiResponse::RadioTracks { tracks: page.items },
-            Err(e) => ApiResponse::Error(format!("radio: {e}")),
+        ApiRequest::ArtistRadio { artist_id } => {
+            tracing::debug!("Starting artist radio for artist {}", artist_id);
+            match client.get_artist_radio(artist_id, 25).await {
+                Ok(page) => ApiResponse::RadioTracks { tracks: page.items },
+                Err(e) => ApiResponse::Error(format!("radio: {e}")),
+            }
         },
 
         ApiRequest::SearchArtists { query } => match client.search_artists(&query, 10).await {

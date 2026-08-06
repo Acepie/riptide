@@ -78,6 +78,10 @@ fn main() -> Result<()> {
             .init();
     }
 
+    tracing::info!("═══════════════════════════════════════════════════════════════");
+    tracing::info!("Riptide v{} starting", env!("CARGO_PKG_VERSION"));
+    tracing::info!("═══════════════════════════════════════════════════════════════");
+
     // Load config and ensure authentication (blocking, before TUI)
     let mut config = api::auth::load_config()?;
     api::auth::ensure_auth(&mut config)?;

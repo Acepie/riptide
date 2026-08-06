@@ -107,7 +107,9 @@ impl App {
             self.now_playing.art_loading = true;
             let _ = self.api_tx.send(ApiRequest::FetchAlbumArt { album_id, cover_id });
         } else {
-            self.now_playing.art_loading = false;
+            // No cover ID available - fetch album details to get it (for radio tracks)
+            self.now_playing.art_loading = true;
+            let _ = self.api_tx.send(ApiRequest::LoadAlbumDetails { album_id });
         }
     }
 

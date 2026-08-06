@@ -146,6 +146,23 @@ impl App {
             }
 
             ApiResponse::AlbumDetails { album, tracks } => {
+                // Update now-playing if this album is currently playing
+                if let Some(now_playing_track) = self.now_playing.track.as_mut() {
+                    if now_playing_track.album.id == album.id && now_playing_track.album.cover.is_none() {
+                        now_playing_track.album = album.clone();
+                        // Fetch cover art if available
+                        if let Some(cover_id) = &album.cover {
+                            let _ = self.api_tx.send(ApiRequest::FetchAlbumArt {
+                                album_id: album.id,
+                                cover_id: cover_id.clone(),
+                            });
+                        } else {
+                            self.now_playing.art_loading = false;
+                        }
+                    }
+                }
+
+                // Update album detail view if open
                 if let Some(View::AlbumDetail(detail)) = self.view_stack.last_mut() {
                     if detail.album.id == album.id {
                         detail.album = album;
@@ -387,6 +404,14 @@ impl App {
                     self.set_status("No radio tracks available".to_string(), StatusLevel::Error);
                 } else {
                     self.play_tracks(tracks, 0);
+                    // Fetch album details to get cover art for the first radio track
+                    if let Some(track) = self.now_playing.track.as_ref() {
+                        if track.album.cover.is_none() {
+                            let _ = self.api_tx.send(ApiRequest::LoadAlbumDetails {
+                                album_id: track.album.id
+                            });
+                        }
+                    }
                 }
             }
 
