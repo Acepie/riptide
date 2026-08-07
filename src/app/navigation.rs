@@ -87,6 +87,7 @@ impl App {
         self.view_stack.push(View::ArtistDetail(detail));
         tracing::debug!("Loading artist detail for artist {}", id);
         let _ = self.api_tx.send(ApiRequest::LoadArtistTopTracks { artist_id: id, next_link: None });
+        let _ = self.api_tx.send(ApiRequest::LoadArtistAlbums { artist_id: id, next_link: None });
         let _ = self.api_tx.send(ApiRequest::LoadArtistDetails { artist_id: id });
         let _ = self.api_tx.send(ApiRequest::LoadArtistBio      { artist_id: id });
         if let Some(picture_id) = picture_id {

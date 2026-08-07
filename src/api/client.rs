@@ -648,29 +648,52 @@ fn parse_v2_artist_albums_page(api_resp: &serde_json::Value) -> Result<(Vec<Albu
         0
     };
 
-    // Extract album IDs and next link from data array
+    // Extract album IDs and next link - handle both response formats:
+    // 1. Direct pagination response: data is array of album references
+    // 2. Artist detail response: data.relationships.albums.data is array of album references
     let mut album_ids = Vec::new();
     let mut next_link = None;
 
     let data_count = if let Some(items_data) = api_resp.get("data").and_then(|v| v.as_array()) {
+        // Format 1: Direct relationships endpoint response
         let count = items_data.len();
         for item_ref in items_data {
             if let Some(album_id) = item_ref.get("id").and_then(|v| v.as_str()) {
                 album_ids.push(album_id.to_string());
             }
         }
+        // Get next link from top-level links (relationships endpoint)
+        next_link = api_resp.get("links")
+            .and_then(|v| v.get("next"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        count
+    } else if let Some(items_data) = api_resp.get("data")
+        .and_then(|v| v.get("relationships"))
+        .and_then(|v| v.get("albums"))
+        .and_then(|v| v.get("data"))
+        .and_then(|v| v.as_array()) {
+        // Format 2: Artist detail response
+        let count = items_data.len();
+        for item_ref in items_data {
+            if let Some(album_id) = item_ref.get("id").and_then(|v| v.as_str()) {
+                album_ids.push(album_id.to_string());
+            }
+        }
+        // Get next link from artist's albums relationship
+        next_link = api_resp.get("data")
+            .and_then(|v| v.get("relationships"))
+            .and_then(|v| v.get("albums"))
+            .and_then(|v| v.get("links"))
+            .and_then(|v| v.get("next"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         count
     } else {
         0
     };
 
-    tracing::debug!("Artist albums page parse: data_count={}, included_count={}, album_ids_count={}", data_count, included_count, album_ids.len());
-
-    // Get next link from pagination
-    next_link = api_resp.get("links")
-        .and_then(|v| v.get("next"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+    tracing::debug!("Artist albums page parse: data_count={}, included_count={}, album_ids_count={}, has_next_link={}", data_count, included_count, album_ids.len(), next_link.is_some());
 
     let mut albums = Vec::new();
     let mut eps = Vec::new();
@@ -2139,9 +2162,9 @@ impl ApiClient {
     pub async fn get_favorite_artists(&self, next_link: Option<String>) -> Result<(Page<Artist>, Option<String>)> {
         let token = self.token.read().await.clone();
 
-        // For initial load (no next_link), eagerly load multiple pages to get ~100 artists
+        // For initial load (no next_link), load first page to get ~40 artists
         // For pagination, just load one page
-        let min_items = if next_link.is_none() { 100 } else { 20 };
+        let min_items = if next_link.is_none() { 40 } else { 20 };
 
         let mut all_artists = Vec::new();
         let mut current_next_link = next_link;
@@ -2220,9 +2243,9 @@ impl ApiClient {
     pub async fn get_artist_top_tracks(&self, artist_id: u64, next_link: Option<String>) -> Result<(Vec<Track>, Option<String>)> {
         let token = self.token.read().await.clone();
 
-        // For initial load, eagerly load multiple pages to get ~100 tracks
+        // For initial load, eagerly load one page to get ~40 tracks
         // For pagination, just load one page
-        let min_items = if next_link.is_none() { 100 } else { 20 };
+        let min_items = if next_link.is_none() { 40 } else { 20 };
 
         let mut all_tracks = Vec::new();
         let mut current_next_link = next_link;
@@ -2283,6 +2306,79 @@ impl ApiClient {
         Ok((all_tracks, current_next_link))
     }
 
+    pub async fn get_artist_albums(&self, artist_id: u64, next_link: Option<String>) -> Result<(Vec<Album>, Vec<Album>, Vec<Album>, Option<String>)> {
+        let token = self.token.read().await.clone();
+
+        // For initial load, load first page to get ~40 albums total (across all types)
+        // For pagination, just load one page
+        let min_items = if next_link.is_none() { 40 } else { 20 };
+
+        let mut all_albums = Vec::new();
+        let mut all_eps = Vec::new();
+        let mut all_singles = Vec::new();
+        let mut current_next_link = next_link;
+
+        loop {
+            let (base_url, params) = if let Some(link) = &current_next_link {
+                // For pagination, use the next_link but add include to ensure we get album objects
+                (format!("{OPENAPI_BASE}{}", link), vec![
+                    ("include", "albums".to_string()),
+                ])
+            } else {
+                // For initial load, use the artist endpoint with albums include
+                (
+                    format!("{OPENAPI_BASE}/artists/{artist_id}"),
+                    vec![
+                        ("countryCode", "US".to_string()),
+                        ("include", "albums".to_string()),
+                    ]
+                )
+            };
+
+            let resp = self.http
+                .get(&base_url)
+                .bearer_auth(&token)
+                .header("x-tidal-client-version", CLIENT_VERSION)
+                .query(&params)
+                .send()
+                .await
+                .context("HTTP GET failed")?;
+
+            let status = resp.status();
+            let body = resp
+                .text()
+                .await
+                .context("Failed to read response body")?;
+
+            if !status.is_success() {
+                tracing::error!("API error {} on GET {}: {}", status, base_url, body);
+                anyhow::bail!("HTTP {}", status);
+            }
+
+            let api_resp: serde_json::Value = serde_json::from_str(&body)?;
+            let (albums, eps, singles, next) = parse_v2_artist_albums_page(&api_resp)?;
+
+            tracing::debug!("Artist albums page loaded: {} albums, {} eps, {} singles, has_next_link: {}, total_so_far: {}",
+                albums.len(), eps.len(), singles.len(), next.is_some(),
+                all_albums.len() + all_eps.len() + all_singles.len() + albums.len() + eps.len() + singles.len());
+
+            all_albums.extend(albums);
+            all_eps.extend(eps);
+            all_singles.extend(singles);
+            current_next_link = next;
+
+            // Stop if we've loaded enough or reached the end
+            let total_loaded = all_albums.len() + all_eps.len() + all_singles.len();
+            if total_loaded >= min_items || current_next_link.is_none() {
+                tracing::debug!("Stopping albums pagination: loaded {} total, min_items: {}, has_next: {}",
+                    total_loaded, min_items, current_next_link.is_some());
+                break;
+            }
+        }
+
+        Ok((all_albums, all_eps, all_singles, current_next_link))
+    }
+
     pub async fn get_artist_details(&self, artist_id: u64) -> Result<(Vec<Album>, Vec<Album>, Vec<Album>, Option<String>, Option<String>)> {
         let token = self.token.read().await.clone();
         let url = format!("{OPENAPI_BASE}/artists/{artist_id}");
@@ -2293,8 +2389,7 @@ impl ApiClient {
             .header("x-tidal-client-version", CLIENT_VERSION)
             .query(&[
                 ("countryCode", "US"),
-                ("include", "albums,profileArt"),
-                ("page[size]", "40"),
+                ("include", "profileArt"),
             ])
             .send()
             .await
@@ -2423,9 +2518,9 @@ impl ApiClient {
     pub async fn get_favorite_tracks(&self, next_link: Option<String>, _limit: u32) -> Result<(Page<FavoriteTrackEntry>, Option<String>)> {
         let token = self.token.read().await.clone();
 
-        // For initial load (no next_link), eagerly load multiple pages to get ~100 tracks
+        // For initial load (no next_link), load first page to get ~40 tracks
         // For pagination, just load one page
-        let min_items = if next_link.is_none() { 100 } else { 20 };
+        let min_items = if next_link.is_none() { 40 } else { 20 };
 
         let mut all_tracks = Vec::new();
         let mut all_entries = Vec::new();
