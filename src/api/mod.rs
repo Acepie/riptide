@@ -21,6 +21,7 @@ pub enum ApiRequest {
     LoadFavorites { next_link: Option<String> },
     LoadFavAlbums { next_link: Option<String> },
     LoadArtistTopTracks { artist_id: u64, next_link: Option<String> },
+    LoadArtistAlbumsPage { artist_id: u64, next_link: String },
     LoadArtistDetails { artist_id: u64 },
     LoadArtistBio { artist_id: u64 },
     LoadAlbumDetails { album_id: u64 },
@@ -57,6 +58,7 @@ pub enum ApiResponse {
     Playlists(Vec<Playlist>, u32, Option<String>),
     Favorites(Vec<Track>, u32, Option<String>),
     ArtistTopTracks { artist_id: u64, tracks: Vec<Track>, next_link: Option<String> },
+    ArtistAlbumsPage { artist_id: u64, albums: Vec<Album>, eps: Vec<Album>, singles: Vec<Album>, next_link: Option<String> },
     ArtistDetails { artist_id: u64, albums: Vec<Album>, eps: Vec<Album>, singles: Vec<Album>, next_link: Option<String>, profile_art: Option<String> },
     AlbumDetails { album: Album, tracks: Vec<Track> },
     AlbumArt { album_id: u64, image_data: Vec<u8> },
@@ -165,6 +167,13 @@ async fn handle_request(client: Arc<ApiClient>, req: ApiRequest) -> ApiResponse 
             match client.get_artist_top_tracks(artist_id, next_link).await {
                 Ok((tracks, next)) => ApiResponse::ArtistTopTracks { artist_id, tracks, next_link: next },
                 Err(e) => ApiResponse::Error(format!("top tracks: {e}")),
+            }
+        }
+
+        ApiRequest::LoadArtistAlbumsPage { artist_id, next_link } => {
+            match client.get_artist_albums_page(next_link).await {
+                Ok((albums, eps, singles, next)) => ApiResponse::ArtistAlbumsPage { artist_id, albums, eps, singles, next_link: next },
+                Err(e) => ApiResponse::Error(format!("artist albums: {e}")),
             }
         }
 

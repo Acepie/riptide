@@ -1432,6 +1432,7 @@ fn render_playlist_detail(f: &mut Frame, app: &App, detail: &crate::app::Playlis
     let art_inner = art_block.inner(left_rows[0]);
     f.render_widget(art_block, left_rows[0]);
 
+    // Render image/fallback content
     if let Some(bytes) = &detail.art_bytes {
         render_image(f, bytes, art_inner);
     } else if detail.art_loading {
@@ -1459,9 +1460,7 @@ fn render_playlist_detail(f: &mut Frame, app: &App, detail: &crate::app::Playlis
     let desc_inner = desc_block.inner(left_rows[1]);
     f.render_widget(desc_block, left_rows[1]);
 
-    if desc_inner.height == 0 {
-        // Space for drawing tracks on right
-    } else {
+    if desc_inner.height > 0 {
         // Playlist name at the top.
         f.render_widget(
             Paragraph::new(detail.playlist.title.as_str())

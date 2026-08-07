@@ -425,7 +425,10 @@ fn parse_v2_favorite_tracks(api_resp: &serde_json::Value) -> Result<(Vec<Track>,
                             ("Unknown", None)
                         };
 
-                        let album_id: u64 = album_id_str.parse().unwrap_or(0);
+                        let album_id: u64 = album_id_str.parse().unwrap_or_else(|_| {
+                            tracing::warn!("Track {} has missing/invalid album ID: {}", id, album_id_str);
+                            0
+                        });
 
                         tracks.push(Track {
                             id,
@@ -619,6 +622,127 @@ fn parse_v2_artist_top_tracks(api_resp: &serde_json::Value) -> Result<(Vec<Track
     Ok((tracks, next_link))
 }
 
+fn parse_v2_artist_albums_page(api_resp: &serde_json::Value) -> Result<(Vec<Album>, Vec<Album>, Vec<Album>, Option<String>)> {
+    // Build album map from included array
+    let mut album_map = HashMap::new();
+    let mut artwork_map = HashMap::new();
+
+    let included_count = if let Some(included) = api_resp.get("included").and_then(|v| v.as_array()) {
+        let count = included.len();
+        for item in included {
+            let item_type = item.get("type").and_then(|v| v.as_str());
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                match item_type {
+                    Some("albums") => {
+                        album_map.insert(id.to_string(), item.clone());
+                    }
+                    Some("artworks") => {
+                        artwork_map.insert(id.to_string(), item.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        count
+    } else {
+        0
+    };
+
+    // Extract album IDs and next link from data array
+    let mut album_ids = Vec::new();
+    let mut next_link = None;
+
+    let data_count = if let Some(items_data) = api_resp.get("data").and_then(|v| v.as_array()) {
+        let count = items_data.len();
+        for item_ref in items_data {
+            if let Some(album_id) = item_ref.get("id").and_then(|v| v.as_str()) {
+                album_ids.push(album_id.to_string());
+            }
+        }
+        count
+    } else {
+        0
+    };
+
+    tracing::debug!("Artist albums page parse: data_count={}, included_count={}, album_ids_count={}", data_count, included_count, album_ids.len());
+
+    // Get next link from pagination
+    next_link = api_resp.get("links")
+        .and_then(|v| v.get("next"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let mut albums = Vec::new();
+    let mut eps = Vec::new();
+    let mut singles = Vec::new();
+
+    // Parse each album
+    for album_id_str in album_ids {
+        if let Some(album_obj) = album_map.get(&album_id_str) {
+            if let Some(attrs) = album_obj.get("attributes").and_then(|v| v.as_object()) {
+                let album_type = attrs.get("albumType").and_then(|v| v.as_str()).unwrap_or("");
+
+                if let Some(title) = attrs.get("title").and_then(|v| v.as_str()) {
+                    if let Ok(id) = album_id_str.parse::<u64>() {
+                        let release_date = attrs.get("releaseDate").and_then(|v| v.as_str()).map(|s| s.to_string());
+                        let number_of_tracks = attrs.get("numberOfItems").and_then(|v| v.as_u64()).map(|n| n as u32);
+                        let audio_quality = attrs.get("audioQuality").and_then(|v| v.as_str()).map(|s| s.to_string());
+                        let media_metadata = attrs.get("mediaTags").and_then(|v| v.as_array()).map(|arr| {
+                            let tags = arr.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect();
+                            MediaMetadata { tags }
+                        });
+
+                        // Extract cover art if available
+                        let cover = album_obj.get("relationships")
+                            .and_then(|v| v.get("coverArt"))
+                            .and_then(|v| v.get("data"))
+                            .and_then(|v| v.as_array())
+                            .and_then(|arr| arr.first())
+                            .and_then(|v| v.get("id"))
+                            .and_then(|v| v.as_str())
+                            .and_then(|artwork_id| artwork_map.get(artwork_id))
+                            .and_then(|artwork| artwork.get("attributes"))
+                            .and_then(|v| v.get("files"))
+                            .and_then(|v| v.as_array())
+                            .and_then(|files| {
+                                files.iter().find(|f| {
+                                    f.get("meta")
+                                        .and_then(|m| m.get("width"))
+                                        .and_then(|w| w.as_u64())
+                                        == Some(320)
+                                })
+                            })
+                            .and_then(|file| file.get("href"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+
+                        let album = Album {
+                            id,
+                            title: title.to_string(),
+                            number_of_tracks,
+                            release_date,
+                            cover,
+                            artist: None,
+                            audio_quality,
+                            media_metadata,
+                            added_at: None,
+                        };
+
+                        match album_type {
+                            "ALBUM" => albums.push(album),
+                            "EP" => eps.push(album),
+                            "SINGLE" => singles.push(album),
+                            _ => albums.push(album),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((albums, eps, singles, next_link))
+}
+
 fn parse_v2_artist_details(api_resp: &serde_json::Value) -> Result<(Vec<Album>, Vec<Album>, Vec<Album>, Option<String>, Option<String>)> {
     // Build maps from included array
     let mut album_map = HashMap::new();
@@ -662,6 +786,10 @@ fn parse_v2_artist_details(api_resp: &serde_json::Value) -> Result<(Vec<Album>, 
             .and_then(|v| v.get("next"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
+
+        tracing::debug!("Artist albums: found {} album IDs, next_link: {:?}", album_ids.len(), next_link.is_some());
+    } else {
+        tracing::debug!("Artist has no albums relationship in API response");
     }
 
     let mut albums = Vec::new();
@@ -1890,7 +2018,17 @@ impl ApiClient {
         }
         all_params.extend_from_slice(params);
 
-        tracing::debug!("API request: GET {}", path);
+        // Build full URL for logging (with query params)
+        let query_string = all_params.iter()
+            .map(|(k, v)| format!("{}={}", k, v))
+            .collect::<Vec<_>>()
+            .join("&");
+        let full_url = if query_string.is_empty() {
+            url.clone()
+        } else {
+            format!("{}?{}", url, query_string)
+        };
+        tracing::debug!("API request: GET {}", full_url);
 
         let resp = self
             .http
@@ -1903,7 +2041,7 @@ impl ApiClient {
             .context("HTTP request failed")?;
 
         let status = resp.status();
-        tracing::debug!("API response: {} {}", status.as_u16(), path);
+        tracing::debug!("API response: {} GET {}", status.as_u16(), full_url);
 
         if status == reqwest::StatusCode::UNAUTHORIZED {
             tracing::info!("Token expired, refreshing...");
@@ -1926,12 +2064,12 @@ impl ApiClient {
 
         let bytes = resp.error_for_status().map_err(|e| {
             let status = e.status().unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-            tracing::error!("API error {} on {}: {}", status.as_u16(), path, e);
+            tracing::error!("API error {} on GET {}: {}", status.as_u16(), full_url, e);
             e
         })?.bytes().await?;
         serde_json::from_slice::<T>(&bytes).map_err(|e| {
             let snippet: String = String::from_utf8_lossy(&bytes).chars().take(300).collect();
-            tracing::error!("JSON parse error on {}: {} — body: {}", path, e, snippet);
+            tracing::error!("JSON parse error on GET {}: {} — body: {}", full_url, e, snippet);
             anyhow::anyhow!("{e} — body: {snippet}")
         })
     }
@@ -2040,7 +2178,7 @@ impl ApiClient {
                 .context("Failed to read response body")?;
 
             if !status.is_success() {
-                tracing::error!("API error {} on /userCollectionArtists/me: {}", status, body);
+                tracing::error!("API error {} on GET {}: {}", status, base_url, body);
                 anyhow::bail!("HTTP {}", status);
             }
 
@@ -2121,7 +2259,7 @@ impl ApiClient {
                 .context("Failed to read response body")?;
 
             if !status.is_success() {
-                tracing::error!("API error {} on /artists/{}/relationships/tracks: {}", status, artist_id, body);
+                tracing::error!("API error {} on GET {}: {}", status, base_url, body);
                 anyhow::bail!("HTTP {}", status);
             }
 
@@ -2156,6 +2294,7 @@ impl ApiClient {
             .query(&[
                 ("countryCode", "US"),
                 ("include", "albums,profileArt"),
+                ("page[size]", "40"),
             ])
             .send()
             .await
@@ -2168,12 +2307,53 @@ impl ApiClient {
             .context("Failed to read response body")?;
 
         if !status.is_success() {
-            tracing::error!("API error {} on /artists/{}: {}", status, artist_id, body);
+            tracing::error!("API error {} on GET {}?countryCode=US&include=albums,profileArt: {}", status, url, body);
             anyhow::bail!("HTTP {}", status);
         }
 
         let api_resp: serde_json::Value = serde_json::from_str(&body)?;
         parse_v2_artist_details(&api_resp)
+    }
+
+    pub async fn get_artist_albums_page(&self, next_link: String) -> Result<(Vec<Album>, Vec<Album>, Vec<Album>, Option<String>)> {
+        let token = self.token.read().await.clone();
+
+        // Add include parameter and ensure page size to the next_link to get full album objects
+        let base_with_params = if next_link.contains('?') {
+            format!("{}&include=albums&page%5Bsize%5D=40", next_link)
+        } else {
+            format!("{}?include=albums&page%5Bsize%5D=40", next_link)
+        };
+
+        let url = if base_with_params.starts_with("http") {
+            base_with_params
+        } else {
+            format!("{}{}", OPENAPI_BASE, base_with_params)
+        };
+
+        tracing::debug!("Fetching artist albums page from: {}", url);
+
+        let resp = self.http
+            .get(&url)
+            .bearer_auth(&token)
+            .header("x-tidal-client-version", CLIENT_VERSION)
+            .send()
+            .await
+            .context("HTTP GET failed")?;
+
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .context("Failed to read response body")?;
+
+        if !status.is_success() {
+            tracing::error!("API error {} on pagination GET {}: {}", status, url, body);
+            anyhow::bail!("HTTP {}", status);
+        }
+
+        let api_resp: serde_json::Value = serde_json::from_str(&body)?;
+        parse_v2_artist_albums_page(&api_resp)
     }
 
     pub async fn get_artist_bio(&self, artist_id: u64) -> Result<ArtistBioResponse> {
@@ -2285,7 +2465,7 @@ impl ApiClient {
             if current_next_link.is_some() {
                 tracing::debug!("API request: GET /userCollectionTracks/.../relationships/items (pagination)");
             } else {
-                tracing::debug!("API request: GET /userCollectionTracks/me include=items.artists");
+                tracing::debug!("API request: GET /userCollectionTracks/me include=items.artists,items.albums,items.albums.coverArt");
             }
             tracing::debug!("API response: {} /userCollectionTracks", status);
 
@@ -3020,98 +3200,79 @@ impl ApiClient {
 
     pub async fn get_playlist_v2(&self, uuid: &str, next_link: Option<String>) -> Result<(Playlist, Vec<Track>, Option<String>)> {
         let token = self.token.read().await.clone();
-        let is_initial_load = next_link.is_none();
 
-        // For initial load (no next_link), eagerly load multiple pages to get ~100 tracks
-        // For pagination, just load one page
-        let min_items = if is_initial_load { 100 } else { 20 };
+        let (base_url, params) = if let Some(link) = &next_link {
+            (format!("{OPENAPI_BASE}{}", link), vec![
+                ("include", "items.artists".to_string()),
+            ])
+        } else {
+            (
+                format!("{OPENAPI_BASE}/playlists/{}", uuid),
+                vec![
+                    ("countryCode", "US".to_string()),
+                    ("include", "items.artists".to_string()),
+                ]
+            )
+        };
 
-        let mut all_tracks = Vec::new();
-        let mut playlist_info: Option<(Playlist, Option<String>)> = None;
-        let mut current_next_link = next_link;
+        tracing::debug!("API request: GET {}", base_url);
 
-        loop {
-            let (base_url, params) = if let Some(link) = &current_next_link {
-                (format!("{OPENAPI_BASE}{}", link), vec![
-                    ("include", "items.artists,items.albums,items.albums.coverArt".to_string()),
-                ])
-            } else {
-                (
-                    format!("{OPENAPI_BASE}/playlists/{}", uuid),
-                    vec![
-                        ("countryCode", "US".to_string()),
-                        ("include", "items.artists,items.albums,items.albums.coverArt".to_string()),
-                    ]
-                )
-            };
+        let resp = self.http
+            .get(&base_url)
+            .bearer_auth(&token)
+            .header("x-tidal-client-version", CLIENT_VERSION)
+            .query(&params)
+            .send()
+            .await
+            .context("HTTP GET failed")?;
 
-            let resp = self.http
-                .get(&base_url)
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .context("Failed to read response body")?;
+
+        tracing::debug!("API response: {} GET {}", status, base_url);
+
+        if !status.is_success() {
+            tracing::error!("API error {} on GET {}: {}", status, base_url, body);
+            anyhow::bail!("API error {} on playlist", status);
+        }
+
+        let api_resp: serde_json::Value = serde_json::from_str(&body)
+            .context("Failed to parse JSON response")?;
+
+        let (mut playlist, mut tracks, mut current_next_link) = parse_v2_playlist_details(&api_resp)?;
+        playlist.uuid = uuid.to_string();
+
+        // On initial load, fetch a second page to reach ~40 items total
+        // On pagination, just return the single page (20 items)
+        if next_link.is_none() && current_next_link.is_some() {
+            tracing::debug!("Initial load: fetching second page to reach 40 items target");
+            let second_url = format!("{OPENAPI_BASE}{}", current_next_link.as_ref().unwrap());
+            let resp2 = self.http
+                .get(&second_url)
                 .bearer_auth(&token)
                 .header("x-tidal-client-version", CLIENT_VERSION)
                 .query(&params)
                 .send()
                 .await
-                .context("HTTP GET failed")?;
+                .context("HTTP GET failed on second page")?;
 
-            let status = resp.status();
-            let body = resp
-                .text()
-                .await
-                .context("Failed to read response body")?;
-
-            if current_next_link.is_some() {
-                tracing::debug!("API request: GET /playlists/{}/relationships/items (pagination)", uuid);
-            } else {
-                tracing::debug!("API request: GET /playlists/{} include=items.artists", uuid);
+            if resp2.status().is_success() {
+                let body2 = resp2.text().await.context("Failed to read second page body")?;
+                let api_resp2: serde_json::Value = serde_json::from_str(&body2)?;
+                let (_, tracks2, next_link2) = parse_v2_playlist_details(&api_resp2)?;
+                tracks.extend(tracks2);
+                current_next_link = next_link2;
+                tracing::debug!("Fetched second page, total tracks now: {}", tracks.len());
             }
-            tracing::debug!("API response: {} /playlists/{}", status, uuid);
-
-            if !status.is_success() {
-                tracing::error!("API error {} on /playlists/{}: {}", status, uuid, body);
-                anyhow::bail!("API error {} on /playlists/{}", status, uuid);
-            }
-
-            let api_resp: serde_json::Value = serde_json::from_str(&body)
-                .context("Failed to parse JSON response")?;
-
-            let (playlist, tracks, next_link) = parse_v2_playlist_details(&api_resp)?;
-
-            if playlist_info.is_none() {
-                playlist_info = Some((playlist, None));
-            }
-
-            let page_count = tracks.len();
-            let has_next = next_link.is_some();
-
-            for track in tracks {
-                all_tracks.push(track);
-            }
-
-            tracing::debug!("Playlist '{}' eager load: got {} tracks this page, {} total, next_link: {}",
-                uuid, page_count, all_tracks.len(), has_next);
-
-            // Stop if we have enough tracks or no more pages
-            if all_tracks.len() >= min_items || !has_next {
-                current_next_link = next_link;
-                tracing::debug!("Playlist '{}' stopping eager load: total={}, min_items={}, has_next_link={}",
-                    uuid, all_tracks.len(), min_items, has_next);
-                break;
-            }
-
-            // Otherwise fetch the next page
-            current_next_link = next_link;
         }
 
-        let (mut playlist, _) = playlist_info.unwrap();
-        // On pagination responses, the UUID gets lost because pagination responses don't have it
-        // Restore the correct UUID from the function parameter so response handler can match it
-        playlist.uuid = uuid.to_string();
+        tracing::debug!("Loaded playlist '{}' with {} tracks (total available: {:?}), has_next_link: {}",
+            playlist.title, tracks.len(), playlist.number_of_tracks, current_next_link.is_some());
 
-        tracing::debug!("Returning playlist '{}' (uuid={}) with number_of_tracks={:?}, eager_loaded_tracks={}, next_link={}",
-            playlist.title, playlist.uuid, playlist.number_of_tracks, all_tracks.len(), current_next_link.is_some());
-
-        Ok((playlist, all_tracks, current_next_link))
+        Ok((playlist, tracks, current_next_link))
     }
 
     pub async fn get_playlist_cover_art(&self, uuid: &str) -> Result<Option<String>> {
@@ -3286,7 +3447,7 @@ impl ApiClient {
         let token = self.token.read().await.clone();
         let url = format!("{OPENAPI_BASE}{endpoint}?locale=en-US&include=items.items");
 
-        tracing::debug!("API request: GET {endpoint}");
+        tracing::debug!("API request: GET {}", url);
 
         let resp = self
             .http
@@ -3403,9 +3564,9 @@ impl ApiClient {
 
     pub async fn get_mix_tracks(&self, mix_id: &str, _offset: u32) -> Result<(Vec<Track>, u32)> {
         let token = self.token.read().await.clone();
-        let url = format!("{OPENAPI_BASE}/playlists/{mix_id}?countryCode=US&include=items.artists,items.albums,items.albums.coverArt");
+        let url = format!("{OPENAPI_BASE}/playlists/{mix_id}?countryCode=US&include=items.artists");
 
-        tracing::debug!("API request: GET /playlists/{} with include=items.artists,items.albums,items.albums.coverArt", mix_id);
+        tracing::debug!("API request: GET /playlists/{} with include=items.artists", mix_id);
 
         let resp = self
             .http

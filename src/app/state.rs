@@ -80,6 +80,16 @@ impl<T> StatefulList<T> {
             && self.items.len() > self.last_load_triggered_at
     }
 
+    pub fn trigger_load_more(&mut self, description: &str, id: impl std::fmt::Display) -> bool {
+        if self.should_load_more() {
+            self.loading = true;
+            self.last_load_triggered_at = self.items.len();
+            tracing::debug!("Fetching next page of results for {} ({})", description, id);
+            return true;
+        }
+        false
+    }
+
     pub fn append(&mut self, new_items: Vec<T>, total: u32) {
         self.next_offset = (self.items.len() + new_items.len()) as u32;
         self.total = total;

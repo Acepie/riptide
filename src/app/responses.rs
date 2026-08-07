@@ -97,6 +97,48 @@ impl App {
                 }
             }
 
+            ApiResponse::ArtistAlbumsPage { artist_id, albums, eps, singles, next_link } => {
+                if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
+                    if detail.artist.id == artist_id {
+                        let albums_len = albums.len();
+                        let eps_len = eps.len();
+                        let singles_len = singles.len();
+
+                        // Add albums
+                        let n = albums_len as u32;
+                        detail.albums.append(albums, detail.albums.total + n);
+                        detail.albums.items.sort_by(|a, b| {
+                            b.release_date.as_deref().cmp(&a.release_date.as_deref())
+                        });
+                        detail.albums.exhausted = next_link.is_none();
+                        detail.albums.pagination_cursor = next_link.clone();
+                        detail.albums.loading = false;
+
+                        // Add EPs
+                        let n = eps_len as u32;
+                        detail.eps.append(eps, detail.eps.total + n);
+                        detail.eps.items.sort_by(|a, b| {
+                            b.release_date.as_deref().cmp(&a.release_date.as_deref())
+                        });
+                        detail.eps.exhausted = next_link.is_none();
+                        detail.eps.pagination_cursor = next_link.clone();
+                        detail.eps.loading = false;
+
+                        // Add Singles
+                        let n = singles_len as u32;
+                        detail.singles.append(singles, detail.singles.total + n);
+                        detail.singles.items.sort_by(|a, b| {
+                            b.release_date.as_deref().cmp(&a.release_date.as_deref())
+                        });
+                        detail.singles.exhausted = next_link.is_none();
+                        detail.singles.pagination_cursor = next_link;
+                        detail.singles.loading = false;
+
+                        tracing::debug!("ArtistAlbumsPage response: {} albums, {} eps, {} singles for artist {}", albums_len, eps_len, singles_len, artist_id);
+                    }
+                }
+            }
+
             ApiResponse::ArtistDetails { artist_id, albums, eps, singles, next_link, profile_art } => {
                 tracing::debug!("ArtistDetails response: {} albums, {} eps, {} singles for artist {}", albums.len(), eps.len(), singles.len(), artist_id);
                 if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
@@ -237,8 +279,13 @@ impl App {
                 // 1. Update the detail view while it's open.
                 if let Some(View::PlaylistDetail(detail)) = self.view_stack.last_mut() {
                     if detail.playlist.uuid == uuid {
-                        detail.playlist = playlist.clone();
-                        detail.tracks.append(tracks.clone(), total);
+                        // Preserve number_of_tracks from existing playlist (pagination responses don't include it)
+                        let mut updated_playlist = playlist.clone();
+                        if updated_playlist.number_of_tracks.is_none() {
+                            updated_playlist.number_of_tracks = detail.playlist.number_of_tracks;
+                        }
+                        detail.playlist = updated_playlist;
+                        detail.tracks.append(tracks.clone(), detail.playlist.number_of_tracks.unwrap_or(0));
                         detail.tracks.exhausted = next_link.is_none();
                         detail.pagination_cursor = next_link;
                         tracing::debug!("Playlist details loaded: {}, tracks: {}, exhausted: {}", detail.playlist.title, detail.tracks.items.len(), detail.tracks.exhausted);
