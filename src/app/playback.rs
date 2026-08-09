@@ -237,6 +237,7 @@ impl App {
             self.now_playing.queue.remove(idx);
             if self.now_playing.queue.is_empty() {
                 self.now_playing.track = None;
+                self.clear_now_playing_metadata();
                 self.now_playing.active = false;
                 self.now_playing.queue_index = 0;
                 let _ = self.player_tx.send(PlayerCmd::Stop);

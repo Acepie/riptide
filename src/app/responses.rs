@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025 Ryan Cohan
 
-use super::{App, SearchPane, StatusLevel, View};
+use super::{App, PendingPlay, SearchPane, StatusLevel};
 use crate::api::models::*;
 use crate::api::{ApiRequest, ApiResponse};
 use crate::player::{PlayerCmd, PlayerEvent};
@@ -18,6 +18,7 @@ impl App {
                         .items
                         .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
                 }
+                self.load_artists();
             }
 
             ApiResponse::FavAlbums(items, total, next_link) => {
@@ -81,10 +82,10 @@ impl App {
                     total,
                     self.playlists.exhausted
                 );
+                self.load_playlists();
             }
 
             ApiResponse::Favorites(items, total, next_link) => {
-                let was_empty = self.favorites.items.is_empty();
                 let existing_ids: std::collections::HashSet<u64> =
                     self.favorites.items.iter().map(|t| t.id).collect();
                 let unique: Vec<Track> = items
@@ -99,12 +100,7 @@ impl App {
                         .items
                         .sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
                 }
-                if was_empty && self.now_playing.track.is_none() {
-                    if let Some(first) = self.favorites.items.first().cloned() {
-                        self.now_playing.track = Some(first);
-                        self.fetch_now_playing_metadata();
-                    }
-                }
+                self.load_favorites();
             }
 
             ApiResponse::ArtistTopTracks {
@@ -112,14 +108,21 @@ impl App {
                 tracks,
                 next_link,
             } => {
-                if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.artist.id == artist_id {
-                        let n = tracks.len() as u32;
-                        let total = detail.tracks.total.max(n);
-                        detail.tracks.append(tracks, total);
-                        detail.tracks.exhausted = next_link.is_none();
-                        detail.tracks.pagination_cursor = next_link;
+                if self.pending_play == Some(PendingPlay::Artist(artist_id)) {
+                    self.pending_play = None;
+                    if tracks.is_empty() {
+                        self.set_status("No tracks available".to_string(), StatusLevel::Error);
+                    } else {
+                        self.play_tracks(tracks.clone(), 0);
                     }
+                }
+
+                if let Some(detail) = self.detail_cache.artists.get_mut(&artist_id) {
+                    let n = tracks.len() as u32;
+                    let total = detail.tracks.total.max(n);
+                    detail.tracks.append(tracks, total);
+                    detail.tracks.exhausted = next_link.is_none();
+                    detail.tracks.pagination_cursor = next_link;
                 }
             }
 
@@ -130,50 +133,45 @@ impl App {
                 singles,
                 next_link,
             } => {
-                if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.artist.id == artist_id {
-                        let albums_len = albums.len();
-                        let eps_len = eps.len();
-                        let singles_len = singles.len();
+                if let Some(detail) = self.detail_cache.artists.get_mut(&artist_id) {
+                    let albums_len = albums.len();
+                    let eps_len = eps.len();
+                    let singles_len = singles.len();
 
-                        // Add albums
-                        let n = albums_len as u32;
-                        detail.albums.append(albums, detail.albums.total + n);
-                        detail.albums.items.sort_by(|a, b| {
-                            b.release_date.as_deref().cmp(&a.release_date.as_deref())
-                        });
-                        detail.albums.exhausted = next_link.is_none();
-                        detail.albums.pagination_cursor = next_link.clone();
-                        detail.albums.loading = false;
+                    let n = albums_len as u32;
+                    detail.albums.append(albums, detail.albums.total + n);
+                    detail.albums.items.sort_by(|a, b| {
+                        b.release_date.as_deref().cmp(&a.release_date.as_deref())
+                    });
+                    detail.albums.exhausted = next_link.is_none();
+                    detail.albums.pagination_cursor = next_link.clone();
+                    detail.albums.loading = false;
 
-                        // Add EPs
-                        let n = eps_len as u32;
-                        detail.eps.append(eps, detail.eps.total + n);
-                        detail.eps.items.sort_by(|a, b| {
-                            b.release_date.as_deref().cmp(&a.release_date.as_deref())
-                        });
-                        detail.eps.exhausted = next_link.is_none();
-                        detail.eps.pagination_cursor = next_link.clone();
-                        detail.eps.loading = false;
+                    let n = eps_len as u32;
+                    detail.eps.append(eps, detail.eps.total + n);
+                    detail.eps.items.sort_by(|a, b| {
+                        b.release_date.as_deref().cmp(&a.release_date.as_deref())
+                    });
+                    detail.eps.exhausted = next_link.is_none();
+                    detail.eps.pagination_cursor = next_link.clone();
+                    detail.eps.loading = false;
 
-                        // Add Singles
-                        let n = singles_len as u32;
-                        detail.singles.append(singles, detail.singles.total + n);
-                        detail.singles.items.sort_by(|a, b| {
-                            b.release_date.as_deref().cmp(&a.release_date.as_deref())
-                        });
-                        detail.singles.exhausted = next_link.is_none();
-                        detail.singles.pagination_cursor = next_link;
-                        detail.singles.loading = false;
+                    let n = singles_len as u32;
+                    detail.singles.append(singles, detail.singles.total + n);
+                    detail.singles.items.sort_by(|a, b| {
+                        b.release_date.as_deref().cmp(&a.release_date.as_deref())
+                    });
+                    detail.singles.exhausted = next_link.is_none();
+                    detail.singles.pagination_cursor = next_link;
+                    detail.singles.loading = false;
 
-                        tracing::debug!(
-                            "ArtistAlbumsPage response: {} albums, {} eps, {} singles for artist {}",
-                            albums_len,
-                            eps_len,
-                            singles_len,
-                            artist_id
-                        );
-                    }
+                    tracing::debug!(
+                        "ArtistAlbumsPage response: {} albums, {} eps, {} singles for artist {}",
+                        albums_len,
+                        eps_len,
+                        singles_len,
+                        artist_id
+                    );
                 }
             }
 
@@ -192,53 +190,57 @@ impl App {
                     singles.len(),
                     artist_id
                 );
-                if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.artist.id == artist_id {
-                        // Add albums
-                        let n = albums.len() as u32;
-                        let total = detail.albums.total.max(n);
-                        detail.albums.append(albums, total);
-                        detail.albums.items.sort_by(|a, b| {
-                            b.release_date.as_deref().cmp(&a.release_date.as_deref())
-                        });
-                        detail.albums.exhausted = next_link.is_none();
-                        detail.albums.pagination_cursor = next_link.clone();
+                if let Some(detail) = self.detail_cache.artists.get_mut(&artist_id) {
+                    let n = albums.len() as u32;
+                    let total = detail.albums.total.max(n);
+                    detail.albums.append(albums, total);
+                    detail.albums.items.sort_by(|a, b| {
+                        b.release_date.as_deref().cmp(&a.release_date.as_deref())
+                    });
+                    detail.albums.exhausted = next_link.is_none();
+                    detail.albums.pagination_cursor = next_link.clone();
 
-                        // Add EPs
-                        let n = eps.len() as u32;
-                        let total = detail.eps.total.max(n);
-                        detail.eps.append(eps, total);
-                        detail.eps.items.sort_by(|a, b| {
-                            b.release_date.as_deref().cmp(&a.release_date.as_deref())
-                        });
-                        detail.eps.exhausted = next_link.is_none();
-                        detail.eps.pagination_cursor = next_link.clone();
+                    let n = eps.len() as u32;
+                    let total = detail.eps.total.max(n);
+                    detail.eps.append(eps, total);
+                    detail.eps.items.sort_by(|a, b| {
+                        b.release_date.as_deref().cmp(&a.release_date.as_deref())
+                    });
+                    detail.eps.exhausted = next_link.is_none();
+                    detail.eps.pagination_cursor = next_link.clone();
 
-                        // Add Singles
-                        let n = singles.len() as u32;
-                        let total = detail.singles.total.max(n);
-                        detail.singles.append(singles, total);
-                        detail.singles.items.sort_by(|a, b| {
-                            b.release_date.as_deref().cmp(&a.release_date.as_deref())
-                        });
-                        detail.singles.exhausted = next_link.is_none();
-                        detail.singles.pagination_cursor = next_link;
+                    let n = singles.len() as u32;
+                    let total = detail.singles.total.max(n);
+                    detail.singles.append(singles, total);
+                    detail.singles.items.sort_by(|a, b| {
+                        b.release_date.as_deref().cmp(&a.release_date.as_deref())
+                    });
+                    detail.singles.exhausted = next_link.is_none();
+                    detail.singles.pagination_cursor = next_link;
 
-                        // Fetch artist profile art if available
-                        if let Some(art_url) = profile_art {
-                            tracing::debug!("Fetching artist profile art for artist {}", artist_id);
-                            detail.art_bytes = None;
-                            detail.art_loading = true;
-                            let _ = self.api_tx.send(ApiRequest::FetchArtistArt {
-                                artist_id,
-                                picture_id: art_url,
-                            });
-                        }
+                    if let Some(art_url) = profile_art {
+                        tracing::debug!("Fetching artist profile art for artist {}", artist_id);
+                        detail.art_bytes = None;
+                        detail.art_loading = true;
+                        let _ = self.api_tx.send(ApiRequest::FetchArtistArt {
+                            artist_id,
+                            picture_id: art_url,
+                        });
                     }
                 }
             }
 
             ApiResponse::AlbumDetails { album, tracks } => {
+                let album_id = album.id;
+                if self.pending_play == Some(PendingPlay::Album(album_id)) {
+                    self.pending_play = None;
+                    if tracks.is_empty() {
+                        self.set_status("No tracks available".to_string(), StatusLevel::Error);
+                    } else {
+                        self.play_tracks(tracks.clone(), 0);
+                    }
+                }
+
                 // Update now-playing if this album is currently playing
                 if let Some(now_playing_track) = self.now_playing.track.as_mut() {
                     if now_playing_track.album.id == album.id
@@ -257,32 +259,27 @@ impl App {
                     }
                 }
 
-                // Update album detail view if open
-                if let Some(View::AlbumDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.album.id == album.id {
-                        detail.album = album;
-                        let n = tracks.len() as u32;
-                        detail.tracks.append(tracks, n);
-                        detail.tracks.exhausted = true;
+                if let Some(detail) = self.detail_cache.albums.get_mut(&album_id) {
+                    detail.album = album;
+                    let n = tracks.len() as u32;
+                    detail.tracks.append(tracks, n);
+                    detail.tracks.exhausted = true;
 
-                        // If we got cover art from v2 API, fetch it
-                        if let Some(cover_id) = &detail.album.cover {
-                            let _ = self.api_tx.send(ApiRequest::FetchAlbumArt {
-                                album_id: detail.album.id,
-                                cover_id: cover_id.clone(),
-                            });
-                        } else {
-                            // No cover art available, stop loading
-                            detail.art_loading = false;
-                        }
-
-                        tracing::debug!(
-                            "Album details loaded for {}: {}, tracks: {}",
-                            detail.album.id,
-                            detail.album.title,
-                            detail.tracks.items.len()
-                        );
+                    if let Some(cover_id) = &detail.album.cover {
+                        let _ = self.api_tx.send(ApiRequest::FetchAlbumArt {
+                            album_id: detail.album.id,
+                            cover_id: cover_id.clone(),
+                        });
+                    } else {
+                        detail.art_loading = false;
                     }
+
+                    tracing::debug!(
+                        "Album details loaded for {}: {}, tracks: {}",
+                        detail.album.id,
+                        detail.album.title,
+                        detail.tracks.items.len()
+                    );
                 }
             }
 
@@ -296,11 +293,9 @@ impl App {
                     self.now_playing.art_bytes = Some(image_data.clone());
                     self.now_playing.art_loading = false;
                 }
-                if let Some(View::AlbumDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.album.id == album_id {
-                        detail.art_bytes = Some(image_data);
-                        detail.art_loading = false;
-                    }
+                if let Some(detail) = self.detail_cache.albums.get_mut(&album_id) {
+                    detail.art_bytes = Some(image_data);
+                    detail.art_loading = false;
                 }
             }
 
@@ -308,17 +303,15 @@ impl App {
                 artist_id,
                 image_data,
             } => {
-                if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.artist.id == artist_id {
-                        detail.art_bytes = Some(image_data);
-                        detail.art_loading = false;
-                    }
+                if let Some(detail) = self.detail_cache.artists.get_mut(&artist_id) {
+                    detail.art_bytes = Some(image_data);
+                    detail.art_loading = false;
                 }
             }
 
             ApiResponse::PlaylistArt { uuid, image_data } => {
-                if let Some(View::PlaylistDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.playlist.uuid == uuid && !image_data.is_empty() {
+                if let Some(detail) = self.detail_cache.playlists.get_mut(&uuid) {
+                    if !image_data.is_empty() {
                         detail.art_bytes = Some(image_data);
                     }
                     detail.art_loading = false;
@@ -326,11 +319,9 @@ impl App {
             }
 
             ApiResponse::ArtistBio { artist_id, text } => {
-                if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.artist.id == artist_id {
-                        detail.bio = if text.is_empty() { None } else { Some(text) };
-                        detail.bio_loading = false;
-                    }
+                if let Some(detail) = self.detail_cache.artists.get_mut(&artist_id) {
+                    detail.bio = if text.is_empty() { None } else { Some(text) };
+                    detail.bio_loading = false;
                 }
             }
 
@@ -349,35 +340,41 @@ impl App {
                     next_link.is_some()
                 );
 
-                // 1. Update the detail view while it's open.
-                if let Some(View::PlaylistDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.playlist.uuid == uuid {
-                        // Preserve number_of_tracks from existing playlist (pagination responses don't include it)
-                        let mut updated_playlist = playlist.clone();
-                        if updated_playlist.number_of_tracks.is_none() {
-                            updated_playlist.number_of_tracks = detail.playlist.number_of_tracks;
-                        }
-                        detail.playlist = updated_playlist;
-                        detail.tracks.append(
-                            tracks.clone(),
-                            detail.playlist.number_of_tracks.unwrap_or(0),
-                        );
-                        detail.tracks.exhausted = next_link.is_none();
-                        detail.pagination_cursor = next_link;
-                        tracing::debug!(
-                            "Playlist details loaded: {}, tracks: {}, exhausted: {}",
-                            detail.playlist.title,
-                            detail.tracks.items.len(),
-                            detail.tracks.exhausted
-                        );
-
-                        // Fetch playlist cover art
-                        let _ = self
-                            .api_tx
-                            .send(ApiRequest::FetchPlaylistArt { uuid: uuid.clone() });
+                if matches!(
+                    &self.pending_play,
+                    Some(PendingPlay::Playlist { uuid: pending, from_home: false }) if *pending == uuid
+                ) {
+                    self.pending_play = None;
+                    if tracks.is_empty() {
+                        self.set_status("No tracks available".to_string(), StatusLevel::Error);
+                    } else {
+                        self.play_playlist_tracks(tracks.clone(), 0, uuid.clone());
                     }
                 }
 
+                if let Some(detail) = self.detail_cache.playlists.get_mut(&uuid) {
+                    let mut updated_playlist = playlist.clone();
+                    if updated_playlist.number_of_tracks.is_none() {
+                        updated_playlist.number_of_tracks = detail.playlist.number_of_tracks;
+                    }
+                    detail.playlist = updated_playlist;
+                    detail.tracks.append(
+                        tracks.clone(),
+                        detail.playlist.number_of_tracks.unwrap_or(0),
+                    );
+                    detail.tracks.exhausted = next_link.is_none();
+                    detail.pagination_cursor = next_link;
+                    tracing::debug!(
+                        "Playlist details loaded: {}, tracks: {}, exhausted: {}",
+                        detail.playlist.title,
+                        detail.tracks.items.len(),
+                        detail.tracks.exhausted
+                    );
+
+                    let _ = self
+                        .api_tx
+                        .send(ApiRequest::FetchPlaylistArt { uuid: uuid.clone() });
+                }
                 // 2. Extend the live queue if we're playing from this playlist.
                 let is_source = self.now_playing.source_playlist_uuid.as_deref() == Some(&uuid);
                 if is_source {
@@ -419,13 +416,23 @@ impl App {
                 tracks,
                 total,
             } => {
-                // 1. Update the detail view while it's open.
-                if let Some(View::PlaylistDetail(detail)) = self.view_stack.last_mut() {
-                    if detail.playlist.uuid == uuid {
-                        detail.tracks.append(tracks.clone(), total);
+                if matches!(
+                    &self.pending_play,
+                    Some(PendingPlay::Playlist { uuid: pending, from_home: true }) if *pending == uuid
+                ) {
+                    self.pending_play = None;
+                    if tracks.is_empty() {
+                        self.set_status("No tracks available".to_string(), StatusLevel::Error);
+                    } else {
+                        self.play_playlist_tracks(tracks.clone(), 0, uuid.clone());
                     }
                 }
 
+                if let Some(detail) = self.detail_cache.playlists.get_mut(&uuid) {
+                    detail.tracks.append(tracks.clone(), total);
+                    detail.tracks.exhausted = true;
+                    detail.tracks.loading = false;
+                }
                 // 2. Extend the live queue if we're playing from this playlist.
                 let is_source = self.now_playing.source_playlist_uuid.as_deref() == Some(&uuid);
                 if is_source {
@@ -593,6 +600,7 @@ impl App {
             }
 
             ApiResponse::Error(msg) => {
+                self.pending_play = None;
                 self.set_status(msg.clone(), StatusLevel::Error);
                 // Also set error on home sections if they're loading
                 if self.home_new_releases.loading {

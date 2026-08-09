@@ -5,6 +5,60 @@ use crate::api::ApiRequest;
 use super::{App, View};
 
 impl App {
+    pub fn load_more_artist_top_tracks(&mut self) {
+        let Some(View::ArtistDetail(artist_id)) = self.view_stack.last() else { return };
+        let artist_id = *artist_id;
+        let Some(detail) = self.detail_cache.artists.get_mut(&artist_id) else { return };
+        if detail.tracks.trigger_load_more("artist top tracks", artist_id) {
+            let next_link = detail.tracks.pagination_cursor.clone();
+            let _ = self.api_tx.send(ApiRequest::LoadArtistTopTracks { artist_id, next_link });
+        }
+    }
+
+    pub fn load_more_artist_albums(&mut self) {
+        let Some(View::ArtistDetail(artist_id)) = self.view_stack.last() else { return };
+        let artist_id = *artist_id;
+        let Some(detail) = self.detail_cache.artists.get_mut(&artist_id) else { return };
+        if detail.albums.trigger_load_more("artist albums", artist_id) {
+            if let Some(next_link) = detail.albums.pagination_cursor.clone() {
+                let _ = self.api_tx.send(ApiRequest::LoadArtistAlbumsPage { artist_id, next_link });
+            }
+        }
+    }
+
+    pub fn load_more_artist_eps(&mut self) {
+        let Some(View::ArtistDetail(artist_id)) = self.view_stack.last() else { return };
+        let artist_id = *artist_id;
+        let Some(detail) = self.detail_cache.artists.get_mut(&artist_id) else { return };
+        if detail.eps.trigger_load_more("artist EPs", artist_id) {
+            if let Some(next_link) = detail.eps.pagination_cursor.clone() {
+                let _ = self.api_tx.send(ApiRequest::LoadArtistAlbumsPage { artist_id, next_link });
+            }
+        }
+    }
+
+    pub fn load_more_artist_singles(&mut self) {
+        let Some(View::ArtistDetail(artist_id)) = self.view_stack.last() else { return };
+        let artist_id = *artist_id;
+        let Some(detail) = self.detail_cache.artists.get_mut(&artist_id) else { return };
+        if detail.singles.trigger_load_more("artist singles", artist_id) {
+            if let Some(next_link) = detail.singles.pagination_cursor.clone() {
+                let _ = self.api_tx.send(ApiRequest::LoadArtistAlbumsPage { artist_id, next_link });
+            }
+        }
+    }
+
+    pub fn load_more_playlist_tracks(&mut self) {
+        let Some(View::PlaylistDetail(uuid)) = self.view_stack.last() else { return };
+        let uuid = uuid.clone();
+        let Some(detail) = self.detail_cache.playlists.get_mut(&uuid) else { return };
+        if detail.tracks.trigger_load_more("playlist tracks", &uuid) {
+            if let Some(next_link) = detail.pagination_cursor.clone() {
+                let _ = self.api_tx.send(ApiRequest::LoadPlaylistDetails { uuid, next_link: Some(next_link) });
+            }
+        }
+    }
+
     pub fn load_artists(&mut self) {
         if self.artists.loading || self.artists.exhausted { return; }
         self.artists.loading = true;
@@ -31,59 +85,6 @@ impl App {
         let _ = self.api_tx.send(ApiRequest::LoadFavorites {
             next_link: self.favorites.pagination_cursor.clone(),
         });
-    }
-
-    pub fn load_more_artist_top_tracks(&mut self) {
-        if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-            let artist_id = detail.artist.id;
-            if detail.tracks.trigger_load_more("artist top tracks", artist_id) {
-                let next_link = detail.tracks.pagination_cursor.clone();
-                let _ = self.api_tx.send(ApiRequest::LoadArtistTopTracks { artist_id, next_link });
-            }
-        }
-    }
-
-    pub fn load_more_artist_albums(&mut self) {
-        if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-            let artist_id = detail.artist.id;
-            if detail.albums.trigger_load_more("artist albums", artist_id) {
-                if let Some(next_link) = detail.albums.pagination_cursor.clone() {
-                    let _ = self.api_tx.send(ApiRequest::LoadArtistAlbumsPage { artist_id, next_link });
-                }
-            }
-        }
-    }
-
-    pub fn load_more_artist_eps(&mut self) {
-        if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-            let artist_id = detail.artist.id;
-            if detail.eps.trigger_load_more("artist EPs", artist_id) {
-                if let Some(next_link) = detail.eps.pagination_cursor.clone() {
-                    let _ = self.api_tx.send(ApiRequest::LoadArtistAlbumsPage { artist_id, next_link });
-                }
-            }
-        }
-    }
-
-    pub fn load_more_artist_singles(&mut self) {
-        if let Some(View::ArtistDetail(detail)) = self.view_stack.last_mut() {
-            let artist_id = detail.artist.id;
-            if detail.singles.trigger_load_more("artist singles", artist_id) {
-                if let Some(next_link) = detail.singles.pagination_cursor.clone() {
-                    let _ = self.api_tx.send(ApiRequest::LoadArtistAlbumsPage { artist_id, next_link });
-                }
-            }
-        }
-    }
-
-    pub fn load_more_playlist_tracks(&mut self) {
-        if let Some(View::PlaylistDetail(detail)) = self.view_stack.last_mut() {
-            let uuid = detail.playlist.uuid.clone();
-            if detail.tracks.trigger_load_more("playlist tracks", &uuid) {
-                let next_link = detail.pagination_cursor.clone();
-                let _ = self.api_tx.send(ApiRequest::LoadPlaylistDetails { uuid, next_link });
-            }
-        }
     }
 
     pub fn load_more_search_artists(&mut self) {
@@ -122,38 +123,39 @@ impl App {
         }
     }
 
-    pub(crate) fn fetch_now_playing_metadata(&mut self) {
-        self.fetch_now_playing_art();
-        self.fetch_lyrics();
+    pub fn clear_now_playing_metadata(&mut self) {
+        self.now_playing.art_bytes = None;
+        self.now_playing.lyrics_synced.clear();
+        self.now_playing.lyrics_plain.clear();
+        self.now_playing.art_loading = false;
+        self.now_playing.lyrics_loading = false;
     }
 
-    fn fetch_now_playing_art(&mut self) {
+    pub fn fetch_now_playing_metadata(&mut self) {
+        self.clear_now_playing_metadata();
+
         let (album_id, cover_id) = match &self.now_playing.track {
             Some(t) => (t.album.id, t.album.cover.clone()),
             None => return,
         };
-        self.now_playing.art_bytes = None;
+
         if album_id == 0 {
             tracing::warn!("Cannot fetch Now Playing art: invalid album ID 0");
-            self.now_playing.art_loading = false;
             return;
         }
+
         if let Some(cover_id) = cover_id {
             self.now_playing.art_loading = true;
             let _ = self.api_tx.send(ApiRequest::FetchAlbumArt { album_id, cover_id });
         } else {
-            // No cover ID available - fetch album details to get it (for radio tracks)
             self.now_playing.art_loading = true;
             let _ = self.api_tx.send(ApiRequest::LoadAlbumDetails { album_id });
         }
-    }
 
-    fn fetch_lyrics(&mut self) {
-        let Some(track) = &self.now_playing.track else { return };
-        let track_id = track.id;
-        self.now_playing.lyrics_synced = Vec::new();
-        self.now_playing.lyrics_plain = Vec::new();
-        self.now_playing.lyrics_loading = true;
-        let _ = self.api_tx.send(ApiRequest::FetchLyrics { track_id });
+        if let Some(track) = &self.now_playing.track {
+            let track_id = track.id;
+            self.now_playing.lyrics_loading = true;
+            let _ = self.api_tx.send(ApiRequest::FetchLyrics { track_id });
+        }
     }
 }

@@ -169,7 +169,11 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             if leaving_artist(app) { kitty_delete_artist_art(); }
             app.prev_tab();
         }
-        KeyCode::Char(' ') => app.toggle_pause(),
+        KeyCode::Char(' ') => {
+            if !app.play_selected_collection() {
+                app.toggle_pause();
+            }
+        }
         KeyCode::Char('n') => app.next_track(),
         KeyCode::Char('p') => app.prev_track(),
         KeyCode::Char('z') => app.toggle_shuffle(),
@@ -351,10 +355,24 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
         CopyUrl(String),
     }
 
-    let action: Action = if let Some(view) = app.view_stack.last_mut() {
-        match view {
-            View::ArtistDetail(detail) => {
-                match code {
+    enum TopView {
+        Artist(u64),
+        Album(u64),
+        Playlist(String),
+    }
+
+    let top_view = app.view_stack.last().map(|view| match view {
+        View::ArtistDetail(id) => TopView::Artist(*id),
+        View::AlbumDetail(id) => TopView::Album(*id),
+        View::PlaylistDetail(uuid) => TopView::Playlist(uuid.clone()),
+    });
+
+    let action: Action = match top_view {
+        Some(TopView::Artist(id)) => {
+            let Some(detail) = app.detail_cache.artists.get_mut(&id) else {
+                return;
+            };
+            match code {
                     KeyCode::Up => {
                         match detail.focus {
                             ArtistDetailFocus::Tracks => detail.tracks.prev(),
@@ -496,9 +514,12 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                     }
                     _ => return,
                 }
-            }
-            View::PlaylistDetail(detail) => {
-                match code {
+        }
+        Some(TopView::Playlist(uuid)) => {
+            let Some(detail) = app.detail_cache.playlists.get_mut(&uuid) else {
+                return;
+            };
+            match code {
                     KeyCode::Up => { detail.tracks.prev(); return; }
                     KeyCode::Down => { detail.tracks.next(); return; }
                     KeyCode::Right => Action::FocusQueue,
@@ -535,9 +556,12 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                     KeyCode::Char('C') => Action::CopyUrl(detail.playlist.share_url()),
                     _ => return,
                 }
-            }
-            View::AlbumDetail(detail) => {
-                match code {
+        }
+        Some(TopView::Album(id)) => {
+            let Some(detail) = app.detail_cache.albums.get_mut(&id) else {
+                return;
+            };
+            match code {
                     KeyCode::Up => { detail.tracks.prev(); return; }
                     KeyCode::Down => { detail.tracks.next(); return; }
                     KeyCode::Right => Action::FocusQueue,
@@ -573,10 +597,8 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                     KeyCode::Char('C') => Action::CopyUrl(detail.album.share_url()),
                     _ => return,
                 }
-            }
         }
-    } else {
-        Action::None
+        None => Action::None,
     };
 
     // Apply any collected action (borrow of view_stack has ended)
@@ -943,11 +965,26 @@ fn handle_queue_input(app: &mut App, key: KeyEvent) {
 }
 
 fn get_selected_track(app: &App) -> Option<crate::api::models::Track> {
-    if let Some(View::PlaylistDetail(detail)) = app.view_stack.last() {
-        return detail.tracks.selected_item().cloned();
+    if let Some(View::PlaylistDetail(uuid)) = app.view_stack.last() {
+        return app
+            .detail_cache
+            .playlists
+            .get(uuid)
+            .and_then(|detail| detail.tracks.selected_item().cloned());
     }
-    if let Some(View::ArtistDetail(detail)) = app.view_stack.last() {
-        return detail.tracks.selected_item().cloned();
+    if let Some(View::ArtistDetail(id)) = app.view_stack.last() {
+        return app
+            .detail_cache
+            .artists
+            .get(id)
+            .and_then(|detail| detail.tracks.selected_item().cloned());
+    }
+    if let Some(View::AlbumDetail(id)) = app.view_stack.last() {
+        return app
+            .detail_cache
+            .albums
+            .get(id)
+            .and_then(|detail| detail.tracks.selected_item().cloned());
     }
     if app.current_tab == Tab::Favorites {
         return app.favorites.selected_item().cloned();
@@ -985,40 +1022,38 @@ fn handle_artist_selection_input(app: &mut App, key: KeyEvent) {
 fn check_load_more(app: &mut App) {
     // Playlist detail tracks — checked before tab-level lists so the guard below
     // (`view_stack.is_empty()`) doesn't shadow it.
-    if let Some(View::PlaylistDetail(detail)) = app.view_stack.last() {
-        if detail.tracks.should_load_more() {
+    if let Some(View::PlaylistDetail(uuid)) = app.view_stack.last() {
+        if app
+            .detail_cache
+            .playlists
+            .get(uuid)
+            .is_some_and(|detail| detail.tracks.should_load_more())
+        {
             app.load_more_playlist_tracks();
             return;
         }
     }
 
-    if let Some(View::ArtistDetail(detail)) = app.view_stack.last() {
-        match detail.focus {
-            ArtistDetailFocus::Tracks => {
-                if detail.tracks.should_load_more() {
-                    app.load_more_artist_top_tracks();
-                    return;
-                }
+    if let Some(View::ArtistDetail(id)) = app.view_stack.last() {
+        let id = *id;
+        let should_load = app.detail_cache.artists.get(&id).map(|detail| {
+            match detail.focus {
+                ArtistDetailFocus::Tracks => detail.tracks.should_load_more(),
+                ArtistDetailFocus::Albums => detail.albums.should_load_more(),
+                ArtistDetailFocus::EPs => detail.eps.should_load_more(),
+                ArtistDetailFocus::Singles => detail.singles.should_load_more(),
+                _ => false,
             }
-            ArtistDetailFocus::Albums => {
-                if detail.albums.should_load_more() {
-                    app.load_more_artist_albums();
-                    return;
-                }
+        });
+        if let Some(true) = should_load {
+            match app.detail_cache.artists.get(&id).map(|d| d.focus) {
+                Some(ArtistDetailFocus::Tracks) => app.load_more_artist_top_tracks(),
+                Some(ArtistDetailFocus::Albums) => app.load_more_artist_albums(),
+                Some(ArtistDetailFocus::EPs) => app.load_more_artist_eps(),
+                Some(ArtistDetailFocus::Singles) => app.load_more_artist_singles(),
+                _ => {}
             }
-            ArtistDetailFocus::EPs => {
-                if detail.eps.should_load_more() {
-                    app.load_more_artist_eps();
-                    return;
-                }
-            }
-            ArtistDetailFocus::Singles => {
-                if detail.singles.should_load_more() {
-                    app.load_more_artist_singles();
-                    return;
-                }
-            }
-            _ => {}
+            return;
         }
     }
 

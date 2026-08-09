@@ -7,6 +7,7 @@ mod navigation;
 mod playback;
 mod library;
 mod responses;
+mod cache;
 
 pub use state::*;
 
@@ -48,6 +49,9 @@ pub struct App {
 
     pub help_active: bool,
     pub help_scroll: u16,
+    pub pending_play: Option<PendingPlay>,
+
+    pub detail_cache: cache::DetailCache,
 
     pub tick: u64,
     /// (message, level, tick when set) — cleared automatically after ~5 s
@@ -91,6 +95,8 @@ impl App {
             queue_cursor:  0,
             help_active: false,
             help_scroll: 0,
+            pending_play: None,
+            detail_cache: cache::DetailCache::default(),
             tick:   0,
             status: None,
             api_tx,

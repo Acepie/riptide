@@ -500,16 +500,22 @@ fn render_content(f: &mut Frame, app: &App, area: Rect) {
     // If there's a view on the stack, render it
     if let Some(view) = app.view_stack.last() {
         match view {
-            View::ArtistDetail(detail) => {
-                render_artist_detail(f, app, detail, area);
+            View::ArtistDetail(id) => {
+                if let Some(detail) = app.detail_cache.artists.get(id) {
+                    render_artist_detail(f, app, detail, area);
+                }
                 return;
             }
-            View::PlaylistDetail(detail) => {
-                render_playlist_detail(f, app, detail, area);
+            View::PlaylistDetail(uuid) => {
+                if let Some(detail) = app.detail_cache.playlists.get(uuid) {
+                    render_playlist_detail(f, app, detail, area);
+                }
                 return;
             }
-            View::AlbumDetail(detail) => {
-                render_album_detail(f, app, detail, area);
+            View::AlbumDetail(id) => {
+                if let Some(detail) = app.detail_cache.albums.get(id) {
+                    render_album_detail(f, app, detail, area);
+                }
                 return;
             }
         }
@@ -1892,31 +1898,35 @@ fn get_context_hint(app: &App) -> String {
         return "↑↓/j/k Select | ←/h Close | Enter Play | d Remove".to_string();
     }
 
-    if let Some(View::ArtistDetail(detail)) = app.view_stack.last() {
-        match detail.focus {
-            ArtistDetailFocus::Tracks => {
-                "↑↓/j/k Select | ←→/h/l Section | a Add | f Fav | r Radio".to_string()
-            }
-            ArtistDetailFocus::Albums | ArtistDetailFocus::EPs | ArtistDetailFocus::Singles => {
-                "↑↓/j/k Select | ←→/h/l Section | f Fav | c Copy".to_string()
-            }
-            ArtistDetailFocus::Bio => {
-                "↑↓/j/k Scroll | ←→/h/l Section".to_string()
-            }
+    if let Some(View::ArtistDetail(id)) = app.view_stack.last() {
+        if let Some(detail) = app.detail_cache.artists.get(id) {
+            return match detail.focus {
+                ArtistDetailFocus::Tracks => {
+                    "↑↓/j/k Select | ←→/h/l Section | a Add | f Fav | r Radio".to_string()
+                }
+                ArtistDetailFocus::Albums | ArtistDetailFocus::EPs | ArtistDetailFocus::Singles => {
+                    "↑↓/j/k Select | ←→/h/l Section | f Fav | c Copy".to_string()
+                }
+                ArtistDetailFocus::Bio => {
+                    "↑↓/j/k Scroll | ←→/h/l Section".to_string()
+                }
+            };
         }
-    } else if let Some(View::AlbumDetail(_)) = app.view_stack.last() {
-        "↑↓/j/k Select | a Add | f Fav | r Radio | c Copy".to_string()
-    } else if let Some(View::PlaylistDetail(_)) = app.view_stack.last() {
-        "↑↓/j/k Select | a Add | f Fav | r Radio | c Copy".to_string()
-    } else {
-        match app.current_tab {
-            Tab::Home => "↑↓/j/k Select | ←→/h/l Switch section | Enter Open".to_string(),
-            Tab::Favorites => "↑↓/j/k Select | a Add | f Fav | r Radio | c Copy".to_string(),
-            Tab::Artists => "↑↓/j/k Select | f Follow | Enter Open".to_string(),
-            Tab::Albums => "↑↓/j/k Select | f Fav | Enter Open".to_string(),
-            Tab::Playlists => "↑↓/j/k Select | Enter Open".to_string(),
-            Tab::Search => "↑↓/j/k Select | ←→/h/l Switch pane".to_string(),
-        }
+    }
+    if app.view_stack.last().is_some_and(|v| matches!(v, View::AlbumDetail(_))) {
+        return "↑↓/j/k Select | a Add | f Fav | r Radio | c Copy".to_string();
+    }
+    if app.view_stack.last().is_some_and(|v| matches!(v, View::PlaylistDetail(_))) {
+        return "↑↓/j/k Select | a Add | f Fav | r Radio | c Copy".to_string();
+    }
+
+    match app.current_tab {
+        Tab::Home => "↑↓/j/k Select | ←→/h/l Switch section | Enter Open".to_string(),
+        Tab::Favorites => "↑↓/j/k Select | a Add | f Fav | r Radio | c Copy".to_string(),
+        Tab::Artists => "↑↓/j/k Select | f Follow | Enter Open".to_string(),
+        Tab::Albums => "↑↓/j/k Select | f Fav | Enter Open".to_string(),
+        Tab::Playlists => "↑↓/j/k Select | Enter Open".to_string(),
+        Tab::Search => "↑↓/j/k Select | ←→/h/l Switch pane".to_string(),
     }
 }
 

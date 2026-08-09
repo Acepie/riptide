@@ -56,22 +56,14 @@ impl LastfmWorker {
     pub async fn run(mut self) {
         if !self.config.enabled {
             debug!("Last.fm scrobbling disabled");
-            loop {
-                tokio::select! {
-                    _ = self.cmd_rx.recv() => {},
-                    _ = self.player_evt_rx.recv() => {},
-                }
-            }
+            self.drain_until_shutdown().await;
+            return;
         }
 
         if self.client.is_none() {
             warn!("Last.fm client not initialized - missing session key or API credentials");
-            loop {
-                tokio::select! {
-                    _ = self.cmd_rx.recv() => {},
-                    _ = self.player_evt_rx.recv() => {},
-                }
-            }
+            self.drain_until_shutdown().await;
+            return;
         }
 
         debug!("Last.fm scrobbler started");
@@ -99,6 +91,23 @@ impl LastfmWorker {
                 }
                 _ = scrobble_ticker.tick() => {
                     self.check_scrobble().await;
+                }
+            }
+        }
+    }
+
+    async fn drain_until_shutdown(&mut self) {
+        loop {
+            tokio::select! {
+                cmd = self.cmd_rx.recv() => {
+                    if cmd.is_none() {
+                        break;
+                    }
+                }
+                evt = self.player_evt_rx.recv() => {
+                    if evt.is_none() {
+                        break;
+                    }
                 }
             }
         }

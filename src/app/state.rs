@@ -192,12 +192,21 @@ pub struct AlbumDetail {
     pub art_loading: bool,
 }
 
+// ── Pending play (Space on a list selection) ────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingPlay {
+    Album(u64),
+    Artist(u64),
+    Playlist { uuid: String, from_home: bool },
+}
+
 // ── View stack ────────────────────────────────────────────────────────────────
 
 pub enum View {
-    ArtistDetail(ArtistDetail),
-    PlaylistDetail(PlaylistDetail),
-    AlbumDetail(AlbumDetail),
+    ArtistDetail(u64),
+    AlbumDetail(u64),
+    PlaylistDetail(String),
 }
 
 // ── Search state ──────────────────────────────────────────────────────────────
@@ -513,7 +522,7 @@ impl KeybindGroup {
                 Keybind { key: "/", action: "Command palette" },
                 Keybind { key: "Tab", action: "Next tab" },
                 Keybind { key: "Shift+Tab", action: "Previous tab" },
-                Keybind { key: "Space", action: "Play/Pause" },
+                Keybind { key: "Space", action: "Play selection or pause" },
                 Keybind { key: "n", action: "Next track" },
                 Keybind { key: "p", action: "Previous track" },
                 Keybind { key: "z", action: "Toggle shuffle" },
