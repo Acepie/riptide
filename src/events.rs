@@ -10,6 +10,18 @@ use crate::app::{App, ArtistDetailFocus, SearchPane, SortPalette, Tab, View};
 use crate::mpris::MprisCmd;
 use crate::player::{PlayerCmd, PlayerEvent};
 
+/// Map vim-style movement keys to arrow keys for list/navigation contexts.
+/// Not used in text-input handlers (command palette, search query).
+fn normalize_nav_key(code: KeyCode) -> KeyCode {
+    match code {
+        KeyCode::Char('h') => KeyCode::Left,
+        KeyCode::Char('j') => KeyCode::Down,
+        KeyCode::Char('k') => KeyCode::Up,
+        KeyCode::Char('l') => KeyCode::Right,
+        other => other,
+    }
+}
+
 pub fn run_app(
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
@@ -264,7 +276,8 @@ fn execute_command(app: &mut App, cmd: &str) {
 fn handle_sort_palette_input(app: &mut App, key: KeyEvent) {
     let options = SortPalette::get_options(app.current_tab);
     let count = options.len();
-    match key.code {
+    let code = normalize_nav_key(key.code);
+    match code {
         KeyCode::Esc => {
             app.sort_palette.active = false;
         }
@@ -296,7 +309,8 @@ fn handle_help_input(app: &mut App, key: KeyEvent) {
         (total_lines - visible_lines).max(0) as u16
     };
 
-    match key.code {
+    let code = normalize_nav_key(key.code);
+    match code {
         KeyCode::Esc => {
             app.help_active = false;
             app.help_scroll = 0;
@@ -318,6 +332,8 @@ fn handle_help_input(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_navigation(app: &mut App, key: KeyEvent) {
+    let code = normalize_nav_key(key.code);
+
     // First pass: mutate the view's own list state (navigation within a detail view).
     // Collect any "play" action as data so we can call app methods after the borrow ends.
     enum Action {
@@ -338,7 +354,7 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
     let action: Action = if let Some(view) = app.view_stack.last_mut() {
         match view {
             View::ArtistDetail(detail) => {
-                match key.code {
+                match code {
                     KeyCode::Up => {
                         match detail.focus {
                             ArtistDetailFocus::Tracks => detail.tracks.prev(),
@@ -363,7 +379,7 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                         }
                         return;
                     }
-                    KeyCode::Left | KeyCode::Char('h') => {
+                    KeyCode::Left => {
                         detail.focus = match detail.focus {
                             ArtistDetailFocus::Tracks => ArtistDetailFocus::Bio,
                             ArtistDetailFocus::Albums => ArtistDetailFocus::Tracks,
@@ -373,7 +389,7 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                         };
                         return;
                     }
-                    KeyCode::Right | KeyCode::Char('l') => {
+                    KeyCode::Right => {
                         if detail.focus == ArtistDetailFocus::Singles {
                             Action::FocusQueue
                         } else {
@@ -482,10 +498,10 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                 }
             }
             View::PlaylistDetail(detail) => {
-                match key.code {
+                match code {
                     KeyCode::Up => { detail.tracks.prev(); return; }
                     KeyCode::Down => { detail.tracks.next(); return; }
-                    KeyCode::Right | KeyCode::Char('l') => Action::FocusQueue,
+                    KeyCode::Right => Action::FocusQueue,
                     KeyCode::Enter => {
                         let idx = detail.tracks.selected;
                         let tracks = detail.tracks.items.clone();
@@ -521,10 +537,10 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                 }
             }
             View::AlbumDetail(detail) => {
-                match key.code {
+                match code {
                     KeyCode::Up => { detail.tracks.prev(); return; }
                     KeyCode::Down => { detail.tracks.next(); return; }
-                    KeyCode::Right | KeyCode::Char('l') => Action::FocusQueue,
+                    KeyCode::Right => Action::FocusQueue,
                     KeyCode::Enter => {
                         let idx = detail.tracks.selected;
                         let tracks = detail.tracks.items.clone();
@@ -580,7 +596,7 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
     }
 
     // Top-level tab navigation (no active detail view)
-    match key.code {
+    match code {
         KeyCode::Up => match app.current_tab {
             Tab::Home => {
                 use crate::app::HomeSectionFocus;
@@ -635,7 +651,7 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                 }
             }
         },
-        KeyCode::Left | KeyCode::Char('h') if app.current_tab == Tab::Home => {
+        KeyCode::Left if app.current_tab == Tab::Home => {
             use crate::app::HomeSectionFocus;
             app.home_section_focus = match app.home_section_focus {
                 HomeSectionFocus::NewReleases => HomeSectionFocus::DiscoveryMixes,
@@ -643,10 +659,10 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                 HomeSectionFocus::DiscoveryMixes => HomeSectionFocus::DailyMixes,
             };
         }
-        KeyCode::Left | KeyCode::Char('h') if app.current_tab == Tab::Search => {
+        KeyCode::Left if app.current_tab == Tab::Search => {
             app.search.prev_pane();
         }
-        KeyCode::Right | KeyCode::Char('l') if app.current_tab == Tab::Home => {
+        KeyCode::Right if app.current_tab == Tab::Home => {
             use crate::app::HomeSectionFocus;
             app.home_section_focus = match app.home_section_focus {
                 HomeSectionFocus::NewReleases => HomeSectionFocus::DailyMixes,
@@ -654,10 +670,10 @@ fn handle_navigation(app: &mut App, key: KeyEvent) {
                 HomeSectionFocus::DiscoveryMixes => HomeSectionFocus::NewReleases,
             };
         }
-        KeyCode::Right | KeyCode::Char('l') if app.current_tab == Tab::Search => {
+        KeyCode::Right if app.current_tab == Tab::Search => {
             app.search.next_pane();
         }
-        KeyCode::Right | KeyCode::Char('l') if app.current_tab != Tab::Search && app.current_tab != Tab::Home => {
+        KeyCode::Right if app.current_tab != Tab::Search && app.current_tab != Tab::Home => {
             app.focus_queue();
         }
         KeyCode::Enter => match app.current_tab {
@@ -872,8 +888,9 @@ fn handle_search_input(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_queue_input(app: &mut App, key: KeyEvent) {
-    match key.code {
-        KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
+    let code = normalize_nav_key(key.code);
+    match code {
+        KeyCode::Esc | KeyCode::Left => {
             app.unfocus_queue();
         }
         KeyCode::Up if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -942,7 +959,8 @@ fn get_selected_track(app: &App) -> Option<crate::api::models::Track> {
 }
 
 fn handle_artist_selection_input(app: &mut App, key: KeyEvent) {
-    match key.code {
+    let code = normalize_nav_key(key.code);
+    match code {
         KeyCode::Esc => {
             app.artist_selection.active = false;
         }

@@ -298,8 +298,10 @@ Press `?` in the player to view all keybinds. Here's the complete reference:
 
 | Key     | Action                           |
 |---------|----------------------------------|
-| `↑`     | Up                               |
-| `↓`     | Down                             |
+| `↑/k`   | Up                               |
+| `↓/j`   | Down                             |
+| `←/h`   | Left / previous section or pane  |
+| `→/l`   | Right / next section, pane, or queue |
 | `Enter` | Select/Open                      |
 | `a`     | Add to queue                     |
 | `f`     | Toggle favorite/follow/save      |
@@ -308,14 +310,14 @@ Press `?` in the player to view all keybinds. Here's the complete reference:
 | `r`     | Start radio                      |
 | `c`     | Copy share link (song)           |
 | `C`     | Copy share link (album/playlist) |
-| `→`     | Focus queue                      |
 
 ### Queue
 
 | Key     | Action                  |
 |---------|-------------------------|
-| `↑`     | Up                      |
-| `↓`     | Down                    |
+| `↑/k`   | Up                      |
+| `↓/j`   | Down                    |
+| `←/h`   | Close queue             |
 | `d`     | Remove track            |
 | `c`     | Copy share link (song)  |
 | `C`     | Copy share link (album) |
@@ -328,8 +330,9 @@ Open search with `/` → `search` or via command palette.
 
 | Key         | Action       |
 |-------------|--------------|
-| `↑`         | Up           |
-| `↓`         | Down         |
+| `↑/k`       | Up           |
+| `↓/j`       | Down         |
+| `h/l`       | Switch pane  |
 | `Tab`       | Next pane    |
 | `Shift+Tab` | Prev pane    |
 | `Enter`     | Select/Open  |
@@ -337,7 +340,14 @@ Open search with `/` → `search` or via command palette.
 
 ### Command Palette
 
-Open with `/` and type the start of a destination (Tab to autocomplete):
+Open with `/` and type the start of a destination (Tab to autocomplete). Use arrow keys to move through matches (`j`/`k` are typed as letters):
+
+| Key     | Action   |
+|---------|----------|
+| `↑`     | Up       |
+| `↓`     | Down     |
+| `Enter` | Execute  |
+| `Esc`   | Close    |
 
 - `favorites` — Go to Favorites
 - `artists` — Go to Artists

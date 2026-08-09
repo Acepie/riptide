@@ -528,8 +528,10 @@ impl KeybindGroup {
         KeybindGroup {
             title: "Navigation",
             binds: &[
-                Keybind { key: "↑", action: "Up" },
-                Keybind { key: "↓", action: "Down" },
+                Keybind { key: "↑/k", action: "Up" },
+                Keybind { key: "↓/j", action: "Down" },
+                Keybind { key: "←/h", action: "Left" },
+                Keybind { key: "→/l", action: "Focus queue / pane" },
                 Keybind { key: "Enter", action: "Select/Open" },
                 Keybind { key: "a", action: "Add to queue" },
                 Keybind { key: "f", action: "Toggle favorite/follow/save" },
@@ -538,7 +540,6 @@ impl KeybindGroup {
                 Keybind { key: "r", action: "Start radio" },
                 Keybind { key: "c", action: "Copy share link (song)" },
                 Keybind { key: "C", action: "Copy share link (album/playlist)" },
-                Keybind { key: "→", action: "Focus queue" },
             ],
         }
     }
@@ -547,8 +548,9 @@ impl KeybindGroup {
         KeybindGroup {
             title: "Queue",
             binds: &[
-                Keybind { key: "↑", action: "Up" },
-                Keybind { key: "↓", action: "Down" },
+                Keybind { key: "↑/k", action: "Up" },
+                Keybind { key: "↓/j", action: "Down" },
+                Keybind { key: "←/h", action: "Close queue" },
                 Keybind { key: "d", action: "Remove track" },
                 Keybind { key: "c", action: "Copy share link (song)" },
                 Keybind { key: "C", action: "Copy share link (album)" },
@@ -562,8 +564,9 @@ impl KeybindGroup {
         KeybindGroup {
             title: "Search",
             binds: &[
-                Keybind { key: "↑", action: "Up" },
-                Keybind { key: "↓", action: "Down" },
+                Keybind { key: "↑/k", action: "Up" },
+                Keybind { key: "↓/j", action: "Down" },
+                Keybind { key: "h/l", action: "Switch pane" },
                 Keybind { key: "Tab", action: "Next pane" },
                 Keybind { key: "Shift+Tab", action: "Prev pane" },
                 Keybind { key: "Enter", action: "Select/Open" },

@@ -484,7 +484,7 @@ fn render_help_modal(f: &mut Frame, app: &App, area: Rect) {
 
     // Render scroll hint
     if lines.len() as u16 > app.help_scroll + inner.height {
-        let hint = " ↓ more ";
+        let hint = " ↓/j more ";
         f.render_widget(
             Paragraph::new(hint)
                 .style(Style::default().fg(DIM))
@@ -1882,30 +1882,40 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn get_context_hint(app: &App) -> String {
+    if app.command.active {
+        return "Type command | ↑↓ Select | Enter Execute | Esc Close".to_string();
+    }
+    if app.search.active {
+        return "Type query | Enter Search | Esc Cancel".to_string();
+    }
+    if app.queue_focused {
+        return "↑↓/j/k Select | ←/h Close | Enter Play | d Remove".to_string();
+    }
+
     if let Some(View::ArtistDetail(detail)) = app.view_stack.last() {
         match detail.focus {
             ArtistDetailFocus::Tracks => {
-                "↑↓ Select | ← → Section | a Add | f Fav | r Radio".to_string()
+                "↑↓/j/k Select | ←→/h/l Section | a Add | f Fav | r Radio".to_string()
             }
             ArtistDetailFocus::Albums | ArtistDetailFocus::EPs | ArtistDetailFocus::Singles => {
-                "↑↓ Select | ← → Section | f Fav | c Copy".to_string()
+                "↑↓/j/k Select | ←→/h/l Section | f Fav | c Copy".to_string()
             }
             ArtistDetailFocus::Bio => {
-                "↑↓ Scroll | ← → Section".to_string()
+                "↑↓/j/k Scroll | ←→/h/l Section".to_string()
             }
         }
     } else if let Some(View::AlbumDetail(_)) = app.view_stack.last() {
-        "↑↓ Select | a Add | f Fav | r Radio | c Copy".to_string()
+        "↑↓/j/k Select | a Add | f Fav | r Radio | c Copy".to_string()
     } else if let Some(View::PlaylistDetail(_)) = app.view_stack.last() {
-        "↑↓ Select | a Add | f Fav | r Radio | c Copy".to_string()
+        "↑↓/j/k Select | a Add | f Fav | r Radio | c Copy".to_string()
     } else {
         match app.current_tab {
-            Tab::Home => "↑↓ Select | ← → Switch section | Enter Open".to_string(),
-            Tab::Favorites => "↑↓ Select | a Add | f Fav | r Radio | c Copy".to_string(),
-            Tab::Artists => "↑↓ Select | f Follow | Enter Open".to_string(),
-            Tab::Albums => "↑↓ Select | f Fav | Enter Open".to_string(),
-            Tab::Playlists => "↑↓ Select | Enter Open".to_string(),
-            Tab::Search => "↑↓ Select | Tab Switch pane".to_string(),
+            Tab::Home => "↑↓/j/k Select | ←→/h/l Switch section | Enter Open".to_string(),
+            Tab::Favorites => "↑↓/j/k Select | a Add | f Fav | r Radio | c Copy".to_string(),
+            Tab::Artists => "↑↓/j/k Select | f Follow | Enter Open".to_string(),
+            Tab::Albums => "↑↓/j/k Select | f Fav | Enter Open".to_string(),
+            Tab::Playlists => "↑↓/j/k Select | Enter Open".to_string(),
+            Tab::Search => "↑↓/j/k Select | ←→/h/l Switch pane".to_string(),
         }
     }
 }
