@@ -1,0 +1,51 @@
+namespace riptide
+
+pub struct CoverArt {
+    pub url: str = ""
+    pub cols: u64 = 0
+    pub rows: u64 = 0
+    pub top: Vec<Rgb> = []
+    pub bot: Vec<Rgb> = []
+}
+
+pub fn decode_cover_bytes(url: str, bytes: [u8], cols: u32, rows: u32) -> Option<CoverArt> {
+    let img = image.decode(bytes, image.Caps {}) catch { _ => return .None }
+    let px_h = rows * 2
+    let resized = image.resize(img, cols, px_h) catch { _ => return .None }
+    let w = resized.w.to_u64()
+    let h = resized.h.to_u64()
+    let cell_rows = h / 2
+    let top: Vec<Rgb> = Vec.with_capacity(w * cell_rows)
+    let bot: Vec<Rgb> = Vec.with_capacity(w * cell_rows)
+    for ry in 0..cell_rows {
+        let y0 = ry * 2
+        let y1 = y0 + 1
+        for x in 0..w {
+            let i0 = (y0 * w + x) * 4
+            let i1 = (y1 * w + x) * 4
+            if i1 + 2 < resized.pixels.len() {
+                top.push(Rgb { r: resized.pixels[i0], g: resized.pixels[i0 + 1], b: resized.pixels[i0 + 2] })
+                bot.push(Rgb { r: resized.pixels[i1], g: resized.pixels[i1 + 1], b: resized.pixels[i1 + 2] })
+            } else {
+                top.push(Rgb {})
+                bot.push(Rgb {})
+            }
+        }
+    }
+    .Some(CoverArt {
+        url: url.clone()
+        cols: w
+        rows: cell_rows
+        top: move top
+        bot: move bot
+    })
+}
+
+pub fn fetch_cover_art(cover: str, cols: u32, rows: u32) -> Option<CoverArt> needs { http.Client } {
+    let url = cover_art_url(cover)
+    let resp = http.Client.get(url.clone()) catch { _ => return .None }
+    if !resp.is_ok() {
+        return .None
+    }
+    decode_cover_bytes(url, resp.bytes(), cols, rows)
+}

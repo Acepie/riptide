@@ -1,0 +1,140 @@
+namespace riptide
+
+pub fn build_bench_jsonapi(num_tracks: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(num_tracks * 320)
+    out.push_str("{\"data\":[")
+    for i in 0..num_tracks {
+        if i > 0 {
+            out.push_byte(44)
+        }
+        out.push_str("{\"id\":\"")
+        out.push_u64(100000 + i)
+        out.push_str("\",\"type\":\"tracks\",\"meta\":{\"itemId\":\"it-")
+        out.push_u64(i)
+        out.push_str("\",\"addedAt\":\"2026-01-01T00:00:00Z\"}}")
+    }
+    out.push_str("],\"included\":[")
+    let artists = ["Daft Punk", "Radiohead", "Miles Davis", "坂本龍一", "Boards of Canada", "Björk", "Aphex Twin", "Nujabes"]
+    for i in 0..artists.len() {
+        if i > 0 {
+            out.push_byte(44)
+        }
+        out.push_str("{\"id\":\"")
+        out.push_u64(10 + i)
+        out.push_str("\",\"type\":\"artists\",\"attributes\":{\"name\":\"")
+        out.push_str(artists[i])
+        out.push_str("\"}}")
+    }
+    let albums = ["Discovery", "In Rainbows", "Kind of Blue", "千のナイフ", "Music Has the Right to Children", "Homogenic", "Selected Ambient Works", "Modal Soul"]
+    for i in 0..albums.len() {
+        out.push_str(",{\"id\":\"")
+        out.push_u64(20 + i)
+        out.push_str("\",\"type\":\"albums\",\"attributes\":{\"title\":\"")
+        out.push_str(albums[i])
+        out.push_str("\",\"mediaTags\":[\"LOSSLESS\"]}}")
+    }
+    for i in 0..num_tracks {
+        let a_id = 10 + (i % 8)
+        let al_id = 20 + (i % 8)
+        let tags = if i % 5 == 0 {
+            "[\"DOLBY_ATMOS\"]"
+        } else if i % 3 == 0 {
+            "[\"HIRES_LOSSLESS\",\"LOSSLESS\"]"
+        } else {
+            "[\"LOSSLESS\"]"
+        }
+        out.push_str(",{\"id\":\"")
+        out.push_u64(100000 + i)
+        out.push_str("\",\"type\":\"tracks\",\"attributes\":{\"title\":\"Track ")
+        out.push_u64(i + 1)
+        out.push_str(" — ")
+        out.push_str(albums[i % 8])
+        out.push_str("\",\"duration\":\"PT3M45S\",\"explicit\":false,\"mediaTags\":")
+        out.push_str(tags)
+        out.push_str("},\"relationships\":{\"artists\":{\"data\":[{\"id\":\"")
+        out.push_u64(a_id)
+        out.push_str("\",\"type\":\"artists\"}]},\"albums\":{\"data\":[{\"id\":\"")
+        out.push_u64(al_id)
+        out.push_str("\",\"type\":\"albums\"}]}}}")
+    }
+    out.push_str("],\"links\":{\"next\":\"/userCollectionTracks/me/relationships/items?page[cursor]=next\"}}")
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+pub fn run_benchmarks() needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let payload = build_bench_jsonapi(500)
+
+    let t0 = std.sys.Clock.now()
+    let parsed_total: u64 = 0
+    for _ in 0..50 {
+        let page = parse_v2_tracks(payload) catch { std.json.Bad { .. } => ParsedPage<Track> {} }
+        parsed_total += page.items.len()
+    }
+    let t1 = std.sys.Clock.now()
+    let parse_ms = (t1 - t0) / 1000000
+
+    let list: StatefulList<Track> = StatefulList.new()
+    let seed = App.new()
+    seed.seed_demo_library(5000)
+    list = move seed.favorites
+
+    let t2 = std.sys.Clock.now()
+    let vis_sum: u64 = 0
+    for iter in 0..20 {
+        list.hide_atmos = iter % 2 == 0
+        list.filter = "radiohead"
+        list.refilter()
+        vis_sum += list.visible_len()
+        list.filter = ""
+        list.hide_atmos = false
+        sort_tracks(mut list, .Title)
+        sort_tracks(mut list, .Duration)
+    }
+    let t3 = std.sys.Clock.now()
+    let list_ms = (t3 - t2) / 1000000
+
+    let t4 = std.sys.Clock.now()
+    let row_bytes: u64 = 0
+    for _ in 0..5 {
+        for i in 0..list.items.len() {
+            let r1 = format_track_row(list.items[i], 120, false, i % 4 == 0)
+            let r2 = format_track_row(list.items[i], 80, true, i % 4 == 0)
+            row_bytes += r1.len() + r2.len()
+        }
+    }
+    let t5 = std.sys.Clock.now()
+    let row_ms = (t5 - t4) / 1000000
+
+    let t6 = std.sys.Clock.now()
+    let theme_acc: u64 = 0
+    for _ in 0..2000 {
+        let pal = parse_theme_json(CATPPUCCIN_MOCHA_JSON) catch { std.json.Bad { .. } => Palette {} }
+        theme_acc += pal.accent.r.to_u64()
+    }
+    let t7 = std.sys.Clock.now()
+    let theme_ms = (t7 - t6) / 1000000
+
+    let ui_app = App.new()
+    ui_app.seed_demo_library(500)
+    let caps = terminal.Caps { color: .Truecolor, glyphs: .Octant, glyph_override: false }
+    let rt = tui.Runtime.new<UiMsg>(120, 36, .Dark, caps, tui.RunConfig {})
+    let t8 = std.sys.Clock.now()
+    let frame_bytes: u64 = 0
+    for f in 0..500 {
+        if f % 2 == 0 {
+            ui_app.select_next()
+        } else {
+            ui_app.select_prev()
+        }
+        frame_bytes += rt.render(f * 16000000) { mut v => draw_app(mut ui_app, mut v) }
+    }
+    let t9 = std.sys.Clock.now()
+    let tui_ms = (t9 - t8) / 1000000
+
+    std.sys.Stdio.write_out("BENCH_BLOOD\n")?
+    std.sys.Stdio.write_out("jsonapi_parse_50x500_ms=$parse_ms (tracks=$parsed_total)\n")?
+    std.sys.Stdio.write_out("list_filter_sort_20x5000_ms=$list_ms (vis_sum=$vis_sum)\n")?
+    std.sys.Stdio.write_out("row_layout_5x5000x2_ms=$row_ms (bytes=$row_bytes)\n")?
+    std.sys.Stdio.write_out("theme_parse_2000x_ms=$theme_ms (acc=$theme_acc)\n")?
+    std.sys.Stdio.write_out("tui_render_500x_120x36_ms=$tui_ms (bytes=$frame_bytes)\n")?
+}

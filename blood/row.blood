@@ -1,0 +1,268 @@
+namespace riptide
+
+@derive(Copy, Eq)
+pub enum ColSpec {
+    Fixed { width: u64 }
+    Flex { weight: u64, min: u64 }
+}
+
+pub fn char_display_width(cp: u32) -> u64 {
+    if cp == 0 || (cp >= 0x0300 && cp <= 0x036F) {
+        0
+    } else if (cp >= 0x1100 && cp <= 0x115F)
+        || (cp >= 0x2E80 && cp <= 0xA4CF)
+        || (cp >= 0xAC00 && cp <= 0xD7A3)
+        || (cp >= 0xF900 && cp <= 0xFAFF)
+        || (cp >= 0xFE10 && cp <= 0xFE19)
+        || (cp >= 0xFE30 && cp <= 0xFE6F)
+        || (cp >= 0xFF00 && cp <= 0xFF60)
+        || (cp >= 0xFFE0 && cp <= 0xFFE6)
+        || (cp >= 0x1F300 && cp <= 0x1FAFF)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+pub fn display_width(s: str) -> u64 {
+    let w: u64 = 0
+    for c in s.chars() {
+        w += char_display_width(c)
+    }
+    w
+}
+
+pub fn truncate_to_width(s: str, max_w: u64) -> str {
+    if max_w == 0 {
+        return ""
+    }
+    if display_width(s) <= max_w {
+        return s.clone()
+    }
+    if max_w == 1 {
+        return "…"
+    }
+    let limit = max_w - 1
+    let used: u64 = 0
+    let cut: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let dec = std.text.decode_char(s, i)
+        let cw = char_display_width(dec.c)
+        if used + cw > limit {
+            break
+        }
+        used += cw
+        cut = i + dec.len
+        i = cut
+    }
+    let out = std.bytes.Bytes.with_capacity(cut + 3)
+    out.push_str(s[0..cut])
+    out.push_str("…")
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+pub fn pad_right(s: str, width: u64) -> str {
+    let t = truncate_to_width(s, width)
+    let w = display_width(t)
+    if w >= width {
+        return t
+    }
+    let out = std.bytes.Bytes.with_capacity(t.len() + (width - w))
+    out.push_str(t)
+    for _ in 0..(width - w) {
+        out.push_byte(32)
+    }
+    out.to_str() catch { std.Malformed { .. } => t }
+}
+
+pub fn pad_left(s: str, width: u64) -> str {
+    let t = truncate_to_width(s, width)
+    let w = display_width(t)
+    if w >= width {
+        return t
+    }
+    let out = std.bytes.Bytes.with_capacity(t.len() + (width - w))
+    for _ in 0..(width - w) {
+        out.push_byte(32)
+    }
+    out.push_str(t)
+    out.to_str() catch { std.Malformed { .. } => t }
+}
+
+pub fn layout_row(specs: [ColSpec], total_width: u64, gap: u64) -> Vec<u64> {
+    let n = specs.len()
+    let active: Vec<bool> = []
+    for _ in 0..n {
+        active.push(true)
+    }
+
+    while true {
+        let active_count: u64 = 0
+        let fixed_sum: u64 = 0
+        let flex_weight: u64 = 0
+        for i in 0..n {
+            if !active[i] {
+                continue
+            }
+            active_count += 1
+            match specs[i] {
+                .Fixed { width } => fixed_sum += width
+                .Flex { weight, .. } => flex_weight += weight
+            }
+        }
+        let gaps = if active_count > 1 { (active_count - 1) * gap } else { 0 }
+        let avail = if total_width > fixed_sum + gaps { total_width - fixed_sum - gaps } else { 0 }
+
+        let drop_idx: Option<u64> = .None
+        for i in 0..n {
+            if !active[i] {
+                continue
+            }
+            match specs[i] {
+                .Flex { weight, min } => {
+                    let share = if flex_weight > 0 { (avail * weight) / flex_weight } else { 0 }
+                    if share < min {
+                        drop_idx = .Some(i)
+                    }
+                }
+                .Fixed { .. } => ()
+            }
+        }
+
+        if drop_idx is .Some(idx) {
+            active[idx] = false
+        } else {
+            let widths: Vec<u64> = []
+            let rem = avail
+            for i in 0..n {
+                if !active[i] {
+                    widths.push(0)
+                    continue
+                }
+                match specs[i] {
+                    .Fixed { width } => widths.push(width)
+                    .Flex { weight, .. } => {
+                        let share = if flex_weight > 0 { (avail * weight) / flex_weight } else { 0 }
+                        let w = if share > rem { rem } else { share }
+                        rem -= w
+                        widths.push(w)
+                    }
+                }
+            }
+            return widths
+        }
+    }
+    []
+}
+
+pub fn format_track_row(t: Track, width: u64, atmos_enabled: bool, is_fav: bool) -> str {
+    let specs: Vec<ColSpec> = [
+        .Fixed { width: 2 }
+        .Flex { weight: 3, min: 14 }
+        .Flex { weight: 2, min: 12 }
+        .Flex { weight: 2, min: 12 }
+        .Fixed { width: 6 }
+        .Fixed { width: 5 }
+    ]
+    let ws = layout_row(specs, width, 1)
+    let out = std.bytes.Bytes.with_capacity(width + 16)
+    let fav_s = if is_fav { "♥ " } else { "  " }
+    out.push_str(fav_s)
+    if ws[1] > 0 {
+        out.push_byte(32)
+        out.push_str(pad_right(t.title, ws[1]))
+    }
+    if ws[2] > 0 {
+        out.push_byte(32)
+        out.push_str(pad_right(track_all_artist_names(t), ws[2]))
+    }
+    if ws[3] > 0 {
+        out.push_byte(32)
+        out.push_str(pad_right(t.album_title, ws[3]))
+    }
+    if ws[4] > 0 {
+        out.push_byte(32)
+        let badge = track_quality_badge(t, atmos_enabled) ?? ""
+        out.push_str(pad_left(badge, ws[4]))
+    }
+    if ws[5] > 0 {
+        out.push_byte(32)
+        out.push_str(pad_left(format_duration(t.duration), ws[5]))
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+pub fn format_artist_row(a: Artist, width: u64) -> str {
+    pad_right(a.name, width)
+}
+
+pub fn format_album_row(a: Album, width: u64, atmos_enabled: bool) -> str {
+    let specs: Vec<ColSpec> = [
+        .Flex { weight: 3, min: 14 }
+        .Flex { weight: 2, min: 12 }
+        .Fixed { width: 6 }
+        .Fixed { width: 4 }
+    ]
+    let ws = layout_row(specs, width, 1)
+    let out = std.bytes.Bytes.with_capacity(width + 16)
+    if ws[0] > 0 {
+        out.push_str(pad_right(a.title, ws[0]))
+    }
+    if ws[1] > 0 {
+        out.push_byte(32)
+        out.push_str(pad_right(album_artist_name(a), ws[1]))
+    }
+    if ws[2] > 0 {
+        out.push_byte(32)
+        let badge = album_quality_badge(a, atmos_enabled) ?? ""
+        out.push_str(pad_left(badge, ws[2]))
+    }
+    if ws[3] > 0 {
+        out.push_byte(32)
+        let yr = match a.release_date {
+            .Some(d) => if d.len() >= 4 { d[0..4].clone() } else { d.clone() }
+            .None => ""
+        }
+        out.push_str(pad_left(yr, ws[3]))
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+pub fn format_playlist_row(p: Playlist, width: u64) -> str {
+    let specs: Vec<ColSpec> = [
+        .Flex { weight: 4, min: 16 }
+        .Fixed { width: 10 }
+        .Fixed { width: 7 }
+    ]
+    let ws = layout_row(specs, width, 1)
+    let out = std.bytes.Bytes.with_capacity(width + 16)
+    if ws[0] > 0 {
+        out.push_str(pad_right(p.title, ws[0]))
+    }
+    if ws[1] > 0 {
+        out.push_byte(32)
+        out.push_str(pad_left("${p.number_of_tracks} tracks", ws[1]))
+    }
+    if ws[2] > 0 {
+        out.push_byte(32)
+        out.push_str(pad_left(format_duration(p.duration), ws[2]))
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+test "row layout drops rightmost flex and truncates cjk" {
+    let specs: Vec<ColSpec> = [
+        .Fixed { width: 2 }
+        .Flex { weight: 3, min: 14 }
+        .Flex { weight: 2, min: 12 }
+        .Fixed { width: 5 }
+    ]
+    let narrow = layout_row(specs, 28, 1)
+    assert narrow[1] >= 14
+    assert narrow[2] == 0
+
+    assert display_width("東京") == 4
+    assert truncate_to_width("東京タワー", 5) == "東京…"
+}

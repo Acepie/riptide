@@ -1,0 +1,214 @@
+namespace riptide
+
+@derive(Copy, Eq)
+pub enum RepeatMode {
+    Off
+    Queue
+    Track
+}
+
+pub struct NowPlaying {
+    pub queue: Vec<Track> = []
+    pub original_queue: Vec<Track> = []
+    pub queue_index: u64 = 0
+    pub playing: bool = false
+    pub paused: bool = false
+    pub position_secs: f64 = 0.0
+    pub duration_secs: f64 = 0.0
+    pub volume: u32 = 100
+    pub repeat: RepeatMode = .Off
+    pub shuffle: bool = false
+    pub delivered: Option<DeliveredQuality> = .None
+    pub mpv_exhausted: bool = false
+    pub next_prefetched: Option<u64> = .None
+}
+
+pub fn NowPlaying.new() -> NowPlaying {
+    NowPlaying {}
+}
+
+pub fn NowPlaying.current_track_index(np: NowPlaying) -> Option<u64> {
+    if np.queue.is_empty() || np.queue_index >= np.queue.len() {
+        .None
+    } else {
+        .Some(np.queue_index)
+    }
+}
+
+pub fn NowPlaying.next_index(np: NowPlaying) -> Option<u64> {
+    let n = np.queue.len()
+    if n == 0 {
+        return .None
+    }
+    match np.repeat {
+        .Track => .Some(np.queue_index)
+        .Queue => .Some((np.queue_index + 1) % n)
+        .Off => if np.queue_index + 1 < n { .Some(np.queue_index + 1) } else { .None }
+    }
+}
+
+pub fn NowPlaying.skip_index(np: NowPlaying) -> Option<u64> {
+    let n = np.queue.len()
+    if n == 0 {
+        return .None
+    }
+    match np.repeat {
+        .Queue => .Some((np.queue_index + 1) % n)
+        .Off | .Track => if np.queue_index + 1 < n { .Some(np.queue_index + 1) } else { .None }
+    }
+}
+
+pub fn NowPlaying.prev_index(np: NowPlaying) -> Option<u64> {
+    let n = np.queue.len()
+    if n == 0 {
+        return .None
+    }
+    if np.queue_index > 0 {
+        .Some(np.queue_index - 1)
+    } else if np.repeat == .Queue {
+        .Some(n - 1)
+    } else {
+        .Some(0)
+    }
+}
+
+pub fn NowPlaying.cycle_repeat(mut np: NowPlaying) {
+    np.repeat = match np.repeat {
+        .Off => .Queue
+        .Queue => .Track
+        .Track => .Off
+    }
+}
+
+pub fn NowPlaying.set_queue(mut np: NowPlaying, move tracks: Vec<Track>, start_idx: u64) {
+    np.queue = move tracks
+    np.original_queue.clear()
+    np.shuffle = false
+    let n = np.queue.len()
+    np.queue_index = if n == 0 { 0 } else if start_idx >= n { n - 1 } else { start_idx }
+    np.playing = n > 0
+    np.paused = false
+    np.position_secs = 0.0
+    np.duration_secs = if n > 0 { np.queue[np.queue_index].duration.to_f64() } else { 0.0 }
+    np.mpv_exhausted = false
+    np.next_prefetched = .None
+}
+
+@overflow(wrap)
+fn next_rng(s: u64) -> u64 {
+    s * 6364136223846793005 + 1442695040888963407
+}
+
+pub fn NowPlaying.toggle_shuffle(mut np: NowPlaying, seed: u64) {
+    let n = np.queue.len()
+    if n <= 1 {
+        np.shuffle = !np.shuffle
+        return
+    }
+    if !np.shuffle {
+        np.original_queue = np.queue.clone()
+        let cur_idx = if np.queue_index < n { np.queue_index } else { 0 }
+        let cur = np.queue[cur_idx].clone()
+        let rest: Vec<Track> = Vec.with_capacity(n - 1)
+        for i in 0..n {
+            if i != cur_idx {
+                rest.push(np.queue[i].clone())
+            }
+        }
+        let rng = if seed == 0 { 1 } else { seed }
+        let m = rest.len()
+        let i = m
+        while i > 1 {
+            i -= 1
+            rng = next_rng(rng)
+            let j = (rng >> 33) % (i + 1)
+            if i != j {
+                let tmp = rest[i].clone()
+                rest[i] = rest[j].clone()
+                rest[j] = move tmp
+            }
+        }
+        let out: Vec<Track> = Vec.with_capacity(n)
+        out.push(move cur)
+        for t in move rest {
+            out.push(move t)
+        }
+        np.queue = move out
+        np.queue_index = 0
+        np.shuffle = true
+    } else {
+        let cur_id = if np.queue_index < n { np.queue[np.queue_index].id } else { 0 }
+        if !np.original_queue.is_empty() {
+            np.queue = np.original_queue.clone()
+            np.original_queue.clear()
+            np.queue_index = 0
+            for i in 0..np.queue.len() {
+                if np.queue[i].id == cur_id {
+                    np.queue_index = i
+                    break
+                }
+            }
+        }
+        np.shuffle = false
+    }
+}
+
+pub fn NowPlaying.set_queue_shuffled(mut np: NowPlaying, move tracks: Vec<Track>, seed: u64) {
+    let n = tracks.len()
+    if n == 0 {
+        np.set_queue([], 0)
+        return
+    }
+    np.original_queue = tracks.clone()
+    let rng = if seed == 0 { 1 } else { seed }
+    let i = n
+    while i > 1 {
+        i -= 1
+        rng = next_rng(rng)
+        let j = (rng >> 33) % (i + 1)
+        if i != j {
+            let tmp = tracks[i].clone()
+            tracks[i] = tracks[j].clone()
+            tracks[j] = move tmp
+        }
+    }
+    np.queue = move tracks
+    np.queue_index = 0
+    np.shuffle = true
+    np.playing = true
+    np.paused = false
+    np.position_secs = 0.0
+    np.duration_secs = np.queue[0].duration.to_f64()
+    np.mpv_exhausted = false
+    np.next_prefetched = .None
+}
+
+test "now playing repeat and skip semantics" {
+    let np = NowPlaying.new()
+    np.set_queue([
+        Track { id: 1, title: "A", duration: 180 }
+        Track { id: 2, title: "B", duration: 200 }
+    ], 1)
+    assert np.next_index() == .None
+    np.cycle_repeat()
+    assert np.repeat == .Queue
+    assert np.next_index() == .Some(0)
+    np.cycle_repeat()
+    assert np.repeat == .Track
+    assert np.next_index() == .Some(1)
+    assert np.skip_index() == .None
+}
+
+test "set_queue_shuffled shuffles all items including index 0" {
+    let tracks: Vec<Track> = []
+    for i in 1..20 {
+        tracks.push(Track { id: i, title: "Track $i", duration: 180 })
+    }
+    let np = NowPlaying.new()
+    np.set_queue_shuffled(move tracks, 12345)
+    assert np.shuffle
+    assert np.queue.len() == 19
+    assert np.original_queue.len() == 19
+    assert np.queue_index == 0
+    assert np.queue[0].id != 1
+}

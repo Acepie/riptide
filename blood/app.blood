@@ -1,0 +1,225 @@
+namespace riptide
+
+@derive(Copy, Eq)
+pub enum Tab {
+    Home
+    Artists
+    Albums
+    Playlists
+    Favorites
+}
+
+pub fn tab_name(t: Tab) -> str {
+    match t {
+        .Home => "Home"
+        .Artists => "Artists"
+        .Albums => "Albums"
+        .Playlists => "Playlists"
+        .Favorites => "Favorites"
+    }
+}
+
+pub fn next_tab(t: Tab) -> Tab {
+    match t {
+        .Home => .Artists
+        .Artists => .Albums
+        .Albums => .Playlists
+        .Playlists => .Favorites
+        .Favorites => .Home
+    }
+}
+
+pub fn prev_tab(t: Tab) -> Tab {
+    match t {
+        .Home => .Favorites
+        .Artists => .Home
+        .Albums => .Artists
+        .Playlists => .Albums
+        .Favorites => .Playlists
+    }
+}
+
+@derive(Copy, Eq)
+pub enum HomeSectionFocus {
+    NewReleases
+    DailyMixes
+    DiscoveryMixes
+}
+
+pub struct ArtistDetail {
+    pub artist: Artist = Artist {}
+    pub tracks: StatefulList<Track> = StatefulList.new()
+}
+
+pub struct App {
+    pub should_quit: bool = false
+    pub current_tab: Tab = .Home
+    pub creds: Option<LoadedCreds> = .None
+    pub artist_detail: Option<ArtistDetail> = .None
+    pub home_section_focus: HomeSectionFocus = .NewReleases
+    pub home_new_releases: StatefulList<Playlist> = StatefulList.new()
+    pub home_daily_mixes: StatefulList<Playlist> = StatefulList.new()
+    pub home_discovery_mixes: StatefulList<Playlist> = StatefulList.new()
+    pub home_new_releases_loading: bool = false
+    pub home_daily_mixes_loading: bool = false
+    pub home_discovery_mixes_loading: bool = false
+    pub artists: StatefulList<Artist> = StatefulList.new()
+    pub fav_albums: StatefulList<Album> = StatefulList.new()
+    pub playlists: StatefulList<Playlist> = StatefulList.new()
+    pub favorites: StatefulList<Track> = StatefulList.new()
+    pub favorite_track_ids: Set<u64> = Set.new()
+    pub owned_playlist_ids: Set<str> = Set.new()
+    pub now_playing: NowPlaying = NowPlaying.new()
+    pub cover_art: Option<CoverArt> = .None
+    pub queue_visible: bool = true
+    pub queue_focused: bool = false
+    pub filter_active: bool = false
+    pub atmos_enabled: bool = false
+    pub show_help: bool = false
+    pub palette: Palette = Palette {}
+    pub status_message: str = "Riptide (Blood)"
+}
+
+pub fn App.new() -> App {
+    let app = App {}
+    app.palette = parse_theme_json(OUTRUN_JSON) catch { std.json.Bad { .. } => Palette {} }
+    app
+}
+
+pub fn App.apply_atmos_visibility(mut app: App) {
+    let hide = !app.atmos_enabled
+    app.favorites.set_hide_atmos(hide)
+    app.fav_albums.set_hide_atmos(hide)
+}
+
+pub fn App.toggle_atmos(mut app: App) {
+    app.atmos_enabled = !app.atmos_enabled
+    app.apply_atmos_visibility()
+}
+
+pub fn App.home_next_section(mut app: App) {
+    app.home_section_focus = match app.home_section_focus {
+        .NewReleases => .DailyMixes
+        .DailyMixes => .DiscoveryMixes
+        .DiscoveryMixes => .NewReleases
+    }
+}
+
+pub fn App.home_prev_section(mut app: App) {
+    app.home_section_focus = match app.home_section_focus {
+        .NewReleases => .DiscoveryMixes
+        .DailyMixes => .NewReleases
+        .DiscoveryMixes => .DailyMixes
+    }
+}
+
+pub fn App.select_next(mut app: App) {
+    if app.artist_detail is .Some(d) {
+        let det = d.clone()
+        det.tracks.select_next()
+        app.artist_detail = .Some(move det)
+        return
+    }
+    match app.current_tab {
+        .Home => match app.home_section_focus {
+            .NewReleases => app.home_new_releases.select_next()
+            .DailyMixes => app.home_daily_mixes.select_next()
+            .DiscoveryMixes => app.home_discovery_mixes.select_next()
+        }
+        .Favorites => app.favorites.select_next()
+        .Artists => app.artists.select_next()
+        .Albums => app.fav_albums.select_next()
+        .Playlists => app.playlists.select_next()
+    }
+}
+
+pub fn App.select_prev(mut app: App) {
+    if app.artist_detail is .Some(d) {
+        let det = d.clone()
+        det.tracks.select_prev()
+        app.artist_detail = .Some(move det)
+        return
+    }
+    match app.current_tab {
+        .Home => match app.home_section_focus {
+            .NewReleases => app.home_new_releases.select_prev()
+            .DailyMixes => app.home_daily_mixes.select_prev()
+            .DiscoveryMixes => app.home_discovery_mixes.select_prev()
+        }
+        .Favorites => app.favorites.select_prev()
+        .Artists => app.artists.select_prev()
+        .Albums => app.fav_albums.select_prev()
+        .Playlists => app.playlists.select_prev()
+    }
+}
+
+pub fn App.play_selected_favorite(mut app: App) {
+    let .Some(idx) = app.favorites.selected_index() else { return }
+    let tracks: Vec<Track> = []
+    for i in 0..app.favorites.visible_len() {
+        if app.favorites.visible_index(i) is .Some(real_i) {
+            tracks.push(app.favorites.items[real_i].clone())
+        }
+    }
+    let start = app.favorites.selected
+    app.now_playing.set_queue(move tracks, start)
+    app.status_message = "Playing: ${app.favorites.items[idx].title}"
+}
+
+pub fn App.seed_demo_library(mut app: App, count: u64) {
+    let tracks: Vec<Track> = []
+    let artists: Vec<Artist> = []
+    let albums: Vec<Album> = []
+    let playlists: Vec<Playlist> = []
+
+    let artist_pool = ["Daft Punk", "Radiohead", "Miles Davis", "坂本龍一", "Boards of Canada", "Björk", "Aphex Twin", "Nujabes"]
+    let album_pool = ["Discovery", "In Rainbows", "Kind of Blue", "千のナイフ", "Music Has the Right to Children", "Homogenic", "Selected Ambient Works", "Modal Soul"]
+
+    for i in 0..count {
+        let a_idx = i % artist_pool.len()
+        let al_idx = i % album_pool.len()
+        let tags: Vec<str> = if i % 5 == 0 {
+            ["DOLBY_ATMOS"]
+        } else if i % 3 == 0 {
+            ["HIRES_LOSSLESS", "LOSSLESS"]
+        } else {
+            ["LOSSLESS"]
+        }
+        let tid = 100000 + i
+        tracks.push(Track {
+            id: tid
+            title: "Track ${i + 1} — ${album_pool[al_idx]}"
+            duration: (150 + (i % 240)).to_u32()
+            artists: [ArtistRef { name: artist_pool[a_idx].clone() }]
+            album_id: 2000 + al_idx
+            album_title: album_pool[al_idx].clone()
+            tags: move tags
+            added_at: .Some("2026-01-01T00:00:00Z")
+        })
+        if i % 4 == 0 {
+            app.favorite_track_ids.insert(tid)
+        }
+    }
+
+    for i in 0..artist_pool.len() {
+        artists.push(Artist { id: 100 + i, name: artist_pool[i].clone() })
+        albums.push(Album {
+            id: 2000 + i
+            title: album_pool[i].clone()
+            artist: .Some(ArtistRef { name: artist_pool[i].clone() })
+            number_of_tracks: .Some(12)
+            tags: ["HIRES_LOSSLESS", "LOSSLESS"]
+        })
+    }
+
+    playlists.push(Playlist { uuid: "pl-1", title: "Late Night Jazz", number_of_tracks: 42, duration: 9600, playlist_type: "USER" })
+    playlists.push(Playlist { uuid: "pl-2", title: "Hi-Res Reference", number_of_tracks: 28, duration: 7200, playlist_type: "EDITORIAL" })
+    app.owned_playlist_ids.insert("pl-1")
+
+    app.favorites.append_page(move tracks, .None)
+    app.artists.append_page(move artists, .None)
+    app.fav_albums.append_page(move albums, .None)
+    app.playlists.append_page(move playlists, .None)
+    app.apply_atmos_visibility()
+    app.play_selected_favorite()
+}

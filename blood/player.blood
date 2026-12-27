@@ -1,0 +1,173 @@
+namespace riptide
+
+fn b64_val(c: u8) -> u8 {
+    if c >= 65 && c <= 90 {
+        c - 65
+    } else if c >= 97 && c <= 122 {
+        c - 71
+    } else if c >= 48 && c <= 57 {
+        c + 4
+    } else if c == 43 || c == 45 {
+        62
+    } else if c == 47 || c == 95 {
+        63
+    } else {
+        255
+    }
+}
+
+pub fn base64_decode_str(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity((input.len() * 3) / 4)
+    let buf: u32 = 0
+    let bits: u32 = 0
+    for i in 0..input.len() {
+        let c = input.byte(i)
+        if c == 61 {
+            break
+        }
+        let v = b64_val(c)
+        if v == 255 {
+            continue
+        }
+        buf = (buf << 6) | v.to_u32()
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push_byte(((buf >> bits) & 255).to_u8())
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+pub struct StreamInfo {
+    pub url: str = ""
+    pub bit_depth: u32 = 0
+    pub sample_rate: u32 = 0
+}
+
+pub fn get_stream_url(creds: LoadedCreds, track_id: u64, atmos_enabled: bool) -> Option<StreamInfo> needs { http.Client } {
+    let tiers: Vec<str> = if creds.login == "hires" {
+        ["HI_RES_LOSSLESS", "LOSSLESS", "HIGH", "LOW"]
+    } else {
+        ["LOSSLESS", "HIGH", "LOW"]
+    }
+    let imm = if atmos_enabled { "true" } else { "false" }
+
+    provide { http.Client.Bearer(creds.access_token.clone()) } {
+        for tier in tiers {
+            let url = "$V1_BASE/tracks/$track_id/playbackinfopostpaywall?audioquality=$tier&playbackmode=STREAM&assetpresentation=FULL&immersiveaudio=$imm"
+            let resp = http.Client.get(url) catch { _ => continue }
+            if !resp.is_ok() {
+                continue
+            }
+            let body = resp.text() catch { _ => continue }
+            let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => continue }
+            let root = doc.root()
+            let .Some(man_n) = root.get("manifest") else { continue }
+            let .Some(man_b64) = man_n.as_str() else { continue }
+            let mime = match root.get("manifestMimeType") {
+                .Some(n) => n.as_str() ?? ""
+                .None => ""
+            }
+            if mime != "application/vnd.tidal.bts" {
+                continue
+            }
+            let man_json = base64_decode_str(man_b64)
+            let mdoc = std.json.Doc.parse(man_json) catch { std.json.Bad { .. } => continue }
+            let mroot = mdoc.root()
+            let .Some(urls) = mroot.get("urls") else { continue }
+            let it = urls.elems()
+            let .Some(first) = it.next(urls) else { continue }
+            let .Some(stream_url) = first.as_str() else { continue }
+            let bd: u32 = match root.get("bitDepth") {
+                .Some(n) => (n.as_u64() ?? 0).to_u32()
+                .None => 0
+            }
+            let sr: u32 = match root.get("sampleRate") {
+                .Some(n) => (n.as_u64() ?? 0).to_u32()
+                .None => 0
+            }
+            return .Some(StreamInfo {
+                url: move stream_url
+                bit_depth: bd
+                sample_rate: sr
+            })
+        }
+    }
+    .None
+}
+
+pub linear struct MpvPlayer {
+    pub inner: Option<mpv.Player> = .None
+}
+
+pub fn MpvPlayer.open() -> MpvPlayer needs { mpv.Native } {
+    let p = mpv.Player.new() catch { _ => return MpvPlayer {} }
+    MpvPlayer { inner: .Some(move p) }
+}
+
+pub fn MpvPlayer.play_url(mpv_player: MpvPlayer, url: str) -> bool needs { mpv.Native } {
+    match mpv_player.inner {
+        .Some(p) => {
+            p.load(url) catch { _ => return false }
+            true
+        }
+        .None => false
+    }
+}
+
+pub fn MpvPlayer.toggle_pause(mpv_player: MpvPlayer) needs { mpv.Native } {
+    if mpv_player.inner is .Some(p) {
+        p.toggle_pause() catch { _ => () }
+    }
+}
+
+pub fn MpvPlayer.seek(mpv_player: MpvPlayer, secs: i64) needs { mpv.Native } {
+    if mpv_player.inner is .Some(p) {
+        p.seek_by(secs.to_f64()) catch { _ => () }
+    }
+}
+
+pub fn MpvPlayer.seek_to(mpv_player: MpvPlayer, secs: f64) needs { mpv.Native } {
+    if mpv_player.inner is .Some(p) {
+        let target = if secs < 0.0 { 0.0 } else { secs }
+        p.seek_to(target) catch { _ => () }
+    }
+}
+
+pub fn MpvPlayer.sync_progress(mpv_player: MpvPlayer, mut np: NowPlaying) needs { mpv.Native } {
+    if mpv_player.inner is .Some(p) {
+        let pos_opt = p.position() catch { _ => .None }
+        if pos_opt is .Some(pos) {
+            np.position_secs = if pos < 0.0 { 0.0 } else { pos }
+        }
+        let dur_opt = p.duration() catch { _ => .None }
+        if dur_opt is .Some(dur) {
+            if dur > 0.0 {
+                np.duration_secs = dur
+            }
+        }
+        np.paused = p.paused() catch { _ => np.paused }
+    }
+}
+
+pub fn MpvPlayer.add_volume(mpv_player: MpvPlayer, delta: i64) needs { mpv.Native } {
+    if mpv_player.inner is .Some(p) {
+        let cur = p.volume() catch { _ => return }
+        let next = cur + delta.to_f64()
+        let clamped = if next < 0.0 { 0.0 } else { next }
+        p.set_volume(clamped) catch { _ => () }
+    }
+}
+
+pub fn MpvPlayer.close(move mpv_player: MpvPlayer) needs { mpv.Native } {
+    let MpvPlayer { inner } = move mpv_player
+    match move inner {
+        .Some(p) => mpv.Player.close(move p)
+        .None => ()
+    }
+}
+
+test "base64 decode bts manifest" {
+    assert base64_decode_str("aGVsbG8=") == "hello"
+}

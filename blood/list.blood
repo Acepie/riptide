@@ -1,0 +1,260 @@
+namespace riptide
+
+pub trait Filterable {
+    fn filter_text(item: Self) -> str
+    fn is_atmos_only_item(item: Self) -> bool
+}
+
+impl Filterable for Track {
+    fn filter_text(item: Track) -> str {
+        let artists = track_all_artist_names(item)
+        ascii_lowercase("${item.title} $artists")
+    }
+    fn is_atmos_only_item(item: Track) -> bool {
+        track_is_atmos_only(item)
+    }
+}
+
+impl Filterable for Artist {
+    fn filter_text(item: Artist) -> str {
+        ascii_lowercase(item.name)
+    }
+    fn is_atmos_only_item(item: Artist) -> bool {
+        false
+    }
+}
+
+impl Filterable for Album {
+    fn filter_text(item: Album) -> str {
+        match item.artist {
+            .Some(ar) => ascii_lowercase("${item.title} ${ar.name}")
+            .None => ascii_lowercase(item.title)
+        }
+    }
+    fn is_atmos_only_item(item: Album) -> bool {
+        album_is_atmos_only(item)
+    }
+}
+
+impl Filterable for Playlist {
+    fn filter_text(item: Playlist) -> str {
+        ascii_lowercase(item.title)
+    }
+    fn is_atmos_only_item(item: Playlist) -> bool {
+        false
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SortField {
+    Title
+    Artist
+    Album
+    Duration
+    AddedAt
+}
+
+pub struct ListViewport {
+    pub offset: u64 = 0
+    pub capacity: u64 = 1
+}
+
+pub fn ListViewport.compute_offset(mut vp: ListViewport, selected: u64, len: u64, height: u64) -> u64 {
+    vp.capacity = height
+    if height == 0 || len <= height {
+        vp.offset = 0
+        return 0
+    }
+    let max_sel = len - 1
+    let sel = if selected > max_sel { max_sel } else { selected }
+    let max_off = len - height
+    let off = if vp.offset > max_off { max_off } else { vp.offset }
+    if sel < off {
+        off = sel
+    } else if sel >= off + height {
+        off = sel + 1 - height
+    }
+    if off > max_off {
+        off = max_off
+    }
+    vp.offset = off
+    off
+}
+
+pub fn ListViewport.reset(mut vp: ListViewport) {
+    vp.offset = 0
+}
+
+pub struct StatefulList<T> {
+    pub items: Vec<T> = []
+    pub selected: u64 = 0
+    pub loading: bool = false
+    pub exhausted: bool = false
+    pub total: u32 = 0
+    pub pagination_cursor: Option<str> = .None
+    pub filter: str = ""
+    pub hide_atmos: bool = false
+    pub matches: Vec<u64> = []
+    pub viewport: ListViewport = ListViewport {}
+}
+
+pub fn StatefulList.new<T>() -> StatefulList<T> {
+    StatefulList {}
+}
+
+pub fn StatefulList.narrowed<T>(list: StatefulList<T>) -> bool {
+    !list.filter.is_empty() || list.hide_atmos
+}
+
+pub fn StatefulList.visible_len<T>(list: StatefulList<T>) -> u64 {
+    if list.narrowed() {
+        list.matches.len()
+    } else {
+        list.items.len()
+    }
+}
+
+pub fn StatefulList.clamp_selected<T>(mut list: StatefulList<T>) {
+    let n = list.visible_len()
+    if n == 0 {
+        list.selected = 0
+    } else if list.selected >= n {
+        list.selected = n - 1
+    }
+}
+
+pub fn StatefulList.refilter<T: Filterable>(mut list: StatefulList<T>) {
+    list.matches.clear()
+    if !list.narrowed() {
+        list.clamp_selected()
+        return
+    }
+    let q = ascii_lowercase(list.filter)
+    for i in 0..list.items.len() {
+        if list.hide_atmos && list.items[i].is_atmos_only_item() {
+            continue
+        }
+        if !q.is_empty() && !list.items[i].filter_text().contains(q) {
+            continue
+        }
+        list.matches.push(i)
+    }
+    list.clamp_selected()
+}
+
+pub fn StatefulList.set_filter<T: Filterable>(mut list: StatefulList<T>, move query: str) {
+    list.filter = move query
+    list.viewport.reset()
+    list.refilter()
+}
+
+pub fn StatefulList.set_hide_atmos<T: Filterable>(mut list: StatefulList<T>, hide: bool) {
+    if list.hide_atmos == hide {
+        return
+    }
+    list.hide_atmos = hide
+    list.refilter()
+}
+
+pub fn StatefulList.select_next<T>(mut list: StatefulList<T>) {
+    let n = list.visible_len()
+    if n > 0 && list.selected + 1 < n {
+        list.selected += 1
+    }
+}
+
+pub fn StatefulList.select_prev<T>(mut list: StatefulList<T>) {
+    if list.selected > 0 {
+        list.selected -= 1
+    }
+}
+
+pub fn StatefulList.visible_index<T>(list: StatefulList<T>, vis: u64) -> Option<u64> {
+    if list.narrowed() {
+        if vis < list.matches.len() {
+            .Some(list.matches[vis])
+        } else {
+            .None
+        }
+    } else if vis < list.items.len() {
+        .Some(vis)
+    } else {
+        .None
+    }
+}
+
+pub fn StatefulList.selected_index<T>(list: StatefulList<T>) -> Option<u64> {
+    list.visible_index(list.selected)
+}
+
+pub fn StatefulList.append_page<T: Filterable>(mut list: StatefulList<T>, move page: Vec<T>, move next_cursor: Option<str>) {
+    for item in move page {
+        list.items.push(move item)
+    }
+    list.total = list.items.len().to_u32()
+    list.exhausted = next_cursor.is_none()
+    list.pagination_cursor = move next_cursor
+    list.loading = false
+    list.refilter()
+}
+
+pub fn cmp_str_ci(a: str, b: str) -> Ordering {
+    let al = a.len()
+    let bl = b.len()
+    let n = if al < bl { al } else { bl }
+    for i in 0..n {
+        let ab = a.byte(i)
+        let bb = b.byte(i)
+        let ac = if ab >= 65 && ab <= 90 { ab + 32 } else { ab }
+        let bc = if bb >= 65 && bb <= 90 { bb + 32 } else { bb }
+        if ac < bc {
+            return .Less
+        } else if ac > bc {
+            return .Greater
+        }
+    }
+    if al < bl {
+        .Less
+    } else if al > bl {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+pub fn sort_tracks(mut list: StatefulList<Track>, field: SortField) {
+    match field {
+        .Title => list.items.sort_by { a, b => cmp_str_ci(a.title, b.title) }
+        .Artist => list.items.sort_by { a, b => cmp_str_ci(track_all_artist_names(a), track_all_artist_names(b)) }
+        .Album => list.items.sort_by { a, b => cmp_str_ci(a.album_title, b.album_title) }
+        .Duration => list.items.sort_by { a, b =>
+            if a.duration < b.duration { .Less }
+            else if a.duration > b.duration { .Greater }
+            else { .Equal }
+        }
+        .AddedAt => list.items.sort_by { a, b =>
+            let sa = a.added_at ?? ""
+            let sb = b.added_at ?? ""
+            cmp_str_ci(sb, sa)
+        }
+    }
+    list.refilter()
+}
+
+test "stateful list filter and atmos narrowing" {
+    let list: StatefulList<Track> = StatefulList.new()
+    list.append_page([
+        Track { id: 1, title: "Bohemian Rhapsody", duration: 354, artists: [ArtistRef { name: "Queen" }], tags: ["LOSSLESS"] }
+        Track { id: 2, title: "Spatial Only", duration: 200, artists: [ArtistRef { name: "Atmos Band" }], tags: ["DOLBY_ATMOS"] }
+        Track { id: 3, title: "Another One Bites the Dust", duration: 215, artists: [ArtistRef { name: "Queen" }], tags: ["HIRES_LOSSLESS"] }
+    ], .None)
+    assert list.visible_len() == 3
+    list.set_hide_atmos(true)
+    assert list.visible_len() == 2
+    list.set_filter("queen")
+    assert list.visible_len() == 2
+    list.set_filter("rhapsody")
+    assert list.visible_len() == 1
+    sort_tracks(mut list, .Duration)
+    assert list.visible_len() == 1
+}

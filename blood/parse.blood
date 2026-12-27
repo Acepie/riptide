@@ -1,0 +1,518 @@
+namespace riptide
+
+pub const OPENAPI_BASE: str = "https://openapi.tidal.com/v2"
+pub const V1_BASE: str = "https://api.tidal.com/v1"
+
+pub fn absolute_url(path_or_url: str) -> str {
+    if path_or_url.starts_with("http") {
+        path_or_url.clone()
+    } else if path_or_url.starts_with("/") {
+        "$OPENAPI_BASE$path_or_url"
+    } else {
+        "$OPENAPI_BASE/$path_or_url"
+    }
+}
+
+pub fn parse_iso_duration(s: str) -> u32 {
+    if !s.starts_with("PT") {
+        return 0
+    }
+    let total: u32 = 0
+    let cur: u32 = 0
+    for i in 2..s.len() {
+        let b = s.byte(i)
+        if b >= 48 && b <= 57 {
+            cur = cur * 10 + (b - 48).to_u32()
+        } else if b == 72 {
+            total += cur * 3600
+            cur = 0
+        } else if b == 77 {
+            total += cur * 60
+            cur = 0
+        } else if b == 83 {
+            total += cur
+            cur = 0
+        }
+    }
+    total
+}
+
+fn parse_u64_id(s: str) -> u64 {
+    std.num.parse_u64(s) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+}
+
+fn read_str_array(node: std.json.DocNode) -> Vec<str> {
+    let out: Vec<str> = []
+    let it = node.elems()
+    while true {
+        let .Some(el) = it.next(node) else { break }
+        if el.as_str() is .Some(s) {
+            out.push(move s)
+        }
+    }
+    out
+}
+
+fn extract_cover_url(attrs: std.json.DocNode) -> Option<str> {
+    if attrs.get("imageLinks") is .Some(links) {
+        let it = links.elems()
+        while true {
+            let .Some(el) = it.next(links) else { break }
+            if el.get("href") is .Some(h) {
+                if h.as_str() is .Some(url) {
+                    return .Some(move url)
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub struct ParsedPage<T> {
+    pub items: Vec<T> = []
+    pub next_url: Option<str> = .None
+}
+
+struct IncludedAlbum {
+    id: u64 = 0
+    title: str = ""
+    cover: Option<str> = .None
+    tags: Vec<str> = []
+}
+
+struct IncludedTrack {
+    id: u64 = 0
+    title: str = ""
+    duration: u32 = 0
+    explicit: bool = false
+    tags: Vec<str> = []
+    artist_ids: Vec<str> = []
+    album_id: str = ""
+}
+
+fn extract_next_link(root: std.json.DocNode) -> Option<str> {
+    if root.get("links") is .Some(links) {
+        if links.get("next") is .Some(nxt) {
+            if nxt.as_str() is .Some(s) {
+                if !s.is_empty() {
+                    return .Some(absolute_url(s))
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn read_rel_ids(obj: std.json.DocNode, rel_name: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    let .Some(rels) = obj.get("relationships") else { return ids }
+    let .Some(rel) = rels.get(rel_name) else { return ids }
+    let .Some(data) = rel.get("data") else { return ids }
+    let it = data.elems()
+    while true {
+        let .Some(el) = it.next(data) else { break }
+        if el.get("id") is .Some(id_n) {
+            if id_n.as_str() is .Some(s) {
+                ids.push(move s)
+            }
+        }
+    }
+    ids
+}
+
+pub fn parse_v2_tracks(body: str) -> ParsedPage<Track> fails { std.json.Bad } {
+    let doc = std.json.Doc.parse(body)?
+    let root = doc.root()
+
+    let artist_names: Map<str, str> = Map.new()
+    let albums: Map<str, IncludedAlbum> = Map.new()
+    let tracks_by_id: Map<str, IncludedTrack> = Map.new()
+
+    if root.get("included") is .Some(inc) {
+        let it = inc.elems()
+        while true {
+            let .Some(obj) = it.next(inc) else { break }
+            let .Some(ty_n) = obj.get("type") else { continue }
+            let .Some(ty) = ty_n.as_str() else { continue }
+            let .Some(id_n) = obj.get("id") else { continue }
+            let .Some(id_s) = id_n.as_str() else { continue }
+            let .Some(attrs) = obj.get("attributes") else { continue }
+
+            if ty == "artists" {
+                let name = match attrs.get("name") {
+                    .Some(n) => n.as_str() ?? ""
+                    .None => ""
+                }
+                artist_names.insert(move id_s, move name)
+            } else if ty == "albums" {
+                let title = match attrs.get("title") {
+                    .Some(n) => n.as_str() ?? ""
+                    .None => ""
+                }
+                let tags = match attrs.get("mediaTags") {
+                    .Some(n) => read_str_array(n)
+                    .None => []
+                }
+                let cover = extract_cover_url(attrs)
+                let aid = parse_u64_id(id_s)
+                albums.insert(move id_s, IncludedAlbum {
+                    id: aid
+                    title: move title
+                    cover: move cover
+                    tags: move tags
+                })
+            } else if ty == "tracks" {
+                let title = match attrs.get("title") {
+                    .Some(n) => n.as_str() ?? ""
+                    .None => ""
+                }
+                let dur = match attrs.get("duration") {
+                    .Some(n) => parse_iso_duration(n.as_str() ?? "")
+                    .None => 0
+                }
+                let explicit = match attrs.get("explicit") {
+                    .Some(n) => n.as_bool() ?? false
+                    .None => false
+                }
+                let tags = match attrs.get("mediaTags") {
+                    .Some(n) => read_str_array(n)
+                    .None => []
+                }
+                let artist_ids = read_rel_ids(obj, "artists")
+                let album_ids = read_rel_ids(obj, "albums")
+                let album_id = if album_ids.is_empty() { "" } else { album_ids[0].clone() }
+                let tid = parse_u64_id(id_s)
+                tracks_by_id.insert(move id_s, IncludedTrack {
+                    id: tid
+                    title: move title
+                    duration: dur
+                    explicit: explicit
+                    tags: move tags
+                    artist_ids: move artist_ids
+                    album_id: move album_id
+                })
+            }
+        }
+    }
+
+    let out: Vec<Track> = []
+    if root.get("data") is .Some(data) {
+        let it = data.elems()
+        while true {
+            let .Some(row) = it.next(data) else { break }
+            let .Some(id_n) = row.get("id") else { continue }
+            let .Some(id_s) = id_n.as_str() else { continue }
+            let item_id: Option<str> = match row.get("meta") {
+                .Some(m) => match m.get("itemId") {
+                    .Some(v) => v.as_str()
+                    .None => .None
+                }
+                .None => .None
+            }
+            let added_at: Option<str> = match row.get("meta") {
+                .Some(m) => match m.get("addedAt") {
+                    .Some(v) => v.as_str()
+                    .None => .None
+                }
+                .None => .None
+            }
+            if tracks_by_id.get_view(id_s) is .Some(inc_t) {
+                let artists: Vec<ArtistRef> = []
+                for aid in inc_t.artist_ids {
+                    if artist_names.get_view(aid) is .Some(nm) {
+                        artists.push(ArtistRef { name: nm.to_owned() })
+                    }
+                }
+                let album_id: u64 = 0
+                let album_title = ""
+                let album_cover: Option<str> = .None
+                if !inc_t.album_id.is_empty() {
+                    if albums.get_view(inc_t.album_id) is .Some(alb) {
+                        album_id = alb.id
+                        album_title = alb.title.clone()
+                        album_cover = alb.cover.clone()
+                    }
+                }
+                out.push(Track {
+                    id: inc_t.id
+                    title: inc_t.title.clone()
+                    duration: inc_t.duration
+                    explicit: inc_t.explicit
+                    artists: move artists
+                    album_id: album_id
+                    album_title: move album_title
+                    album_cover: move album_cover
+                    tags: inc_t.tags.clone()
+                    item_id: move item_id
+                    added_at: move added_at
+                })
+            }
+        }
+    }
+
+    ParsedPage {
+        items: move out
+        next_url: extract_next_link(root)
+    }
+}
+
+pub fn parse_v2_artists(body: str) -> ParsedPage<Artist> fails { std.json.Bad } {
+    let doc = std.json.Doc.parse(body)?
+    let root = doc.root()
+    let by_id: Map<str, str> = Map.new()
+
+    if root.get("included") is .Some(inc) {
+        let it = inc.elems()
+        while true {
+            let .Some(obj) = it.next(inc) else { break }
+            let .Some(ty_n) = obj.get("type") else { continue }
+            if (ty_n.as_str() ?? "") != "artists" { continue }
+            let .Some(id_n) = obj.get("id") else { continue }
+            let .Some(id_s) = id_n.as_str() else { continue }
+            let .Some(attrs) = obj.get("attributes") else { continue }
+            let name = match attrs.get("name") {
+                .Some(n) => n.as_str() ?? ""
+                .None => ""
+            }
+            by_id.insert(move id_s, move name)
+        }
+    }
+
+    let out: Vec<Artist> = []
+    if root.get("data") is .Some(data) {
+        let it = data.elems()
+        while true {
+            let .Some(row) = it.next(data) else { break }
+            let .Some(id_n) = row.get("id") else { continue }
+            let .Some(id_s) = id_n.as_str() else { continue }
+            if by_id.get_view(id_s) is .Some(nm) {
+                out.push(Artist { id: parse_u64_id(id_s), name: nm.to_owned() })
+            }
+        }
+    }
+    ParsedPage { items: move out, next_url: extract_next_link(root) }
+}
+
+pub fn parse_v2_albums(body: str) -> ParsedPage<Album> fails { std.json.Bad } {
+    let doc = std.json.Doc.parse(body)?
+    let root = doc.root()
+    let artist_names: Map<str, str> = Map.new()
+    let by_id: Map<str, Album> = Map.new()
+
+    if root.get("included") is .Some(inc) {
+        let it = inc.elems()
+        while true {
+            let .Some(obj) = it.next(inc) else { break }
+            let .Some(ty_n) = obj.get("type") else { continue }
+            let ty = ty_n.as_str() ?? ""
+            let .Some(id_n) = obj.get("id") else { continue }
+            let .Some(id_s) = id_n.as_str() else { continue }
+            let .Some(attrs) = obj.get("attributes") else { continue }
+            if ty == "artists" {
+                let name = match attrs.get("name") {
+                    .Some(n) => n.as_str() ?? ""
+                    .None => ""
+                }
+                artist_names.insert(move id_s, move name)
+            }
+        }
+    }
+
+    if root.get("included") is .Some(inc) {
+        let it = inc.elems()
+        while true {
+            let .Some(obj) = it.next(inc) else { break }
+            let .Some(ty_n) = obj.get("type") else { continue }
+            if (ty_n.as_str() ?? "") != "albums" { continue }
+            let .Some(id_n) = obj.get("id") else { continue }
+            let .Some(id_s) = id_n.as_str() else { continue }
+            let .Some(attrs) = obj.get("attributes") else { continue }
+            let title = match attrs.get("title") {
+                .Some(n) => n.as_str() ?? ""
+                .None => ""
+            }
+            let tags = match attrs.get("mediaTags") {
+                .Some(n) => read_str_array(n)
+                .None => []
+            }
+            let n_tracks: Option<u32> = match attrs.get("numberOfItems") {
+                .Some(n) => match n.as_u64() {
+                    .Some(v) => .Some(v.to_u32())
+                    .None => .None
+                }
+                .None => .None
+            }
+            let rel_date: Option<str> = match attrs.get("releaseDate") {
+                .Some(n) => n.as_str()
+                .None => .None
+            }
+            let aids = read_rel_ids(obj, "artists")
+            let artist_ref: Option<ArtistRef> = if aids.is_empty() {
+                .None
+            } else {
+                match artist_names.get_view(aids[0]) {
+                    .Some(nm) => .Some(ArtistRef { name: nm.to_owned() })
+                    .None => .None
+                }
+            }
+            let aid = parse_u64_id(id_s)
+            by_id.insert(move id_s, Album {
+                id: aid
+                title: move title
+                number_of_tracks: n_tracks
+                release_date: move rel_date
+                artist: move artist_ref
+                tags: move tags
+            })
+        }
+    }
+
+    let out: Vec<Album> = []
+    if root.get("data") is .Some(data) {
+        let it = data.elems()
+        while true {
+            let .Some(row) = it.next(data) else { break }
+            let .Some(id_n) = row.get("id") else { continue }
+            let .Some(id_s) = id_n.as_str() else { continue }
+            if by_id.get_view(id_s) is .Some(alb) {
+                out.push(alb.to_owned())
+            }
+        }
+    }
+    ParsedPage { items: move out, next_url: extract_next_link(root) }
+}
+
+pub fn parse_v2_playlists(body: str) -> ParsedPage<Playlist> fails { std.json.Bad } {
+    let doc = std.json.Doc.parse(body)?
+    let root = doc.root()
+    let by_id: Map<str, Playlist> = Map.new()
+
+    if root.get("included") is .Some(inc) {
+        let it = inc.elems()
+        while true {
+            let .Some(obj) = it.next(inc) else { break }
+            let .Some(ty_n) = obj.get("type") else { continue }
+            if (ty_n.as_str() ?? "") != "playlists" { continue }
+            let .Some(id_n) = obj.get("id") else { continue }
+            let .Some(id_s) = id_n.as_str() else { continue }
+            let .Some(attrs) = obj.get("attributes") else { continue }
+            let title = match attrs.get("name") {
+                .Some(n) => n.as_str() ?? ""
+                .None => ""
+            }
+            let n_tracks: u32 = match attrs.get("numberOfItems") {
+                .Some(n) => (n.as_u64() ?? 0).to_u32()
+                .None => 0
+            }
+            let dur: u32 = match attrs.get("duration") {
+                .Some(n) => parse_iso_duration(n.as_str() ?? "")
+                .None => 0
+            }
+            let ptype = match attrs.get("playlistType") {
+                .Some(n) => n.as_str() ?? ""
+                .None => ""
+            }
+            let uuid = id_s.clone()
+            by_id.insert(move id_s, Playlist {
+                uuid: move uuid
+                title: move title
+                number_of_tracks: n_tracks
+                duration: dur
+                playlist_type: move ptype
+            })
+        }
+    }
+
+    let out: Vec<Playlist> = []
+    if root.get("data") is .Some(data) {
+        let it = data.elems()
+        while true {
+            let .Some(row) = it.next(data) else { break }
+            let .Some(id_n) = row.get("id") else { continue }
+            let .Some(id_s) = id_n.as_str() else { continue }
+            if by_id.get_view(id_s) is .Some(pl) {
+                out.push(pl.to_owned())
+            }
+        }
+        if out.is_empty() {
+            if data.get("relationships") is .Some(rels) {
+                if rels.get("items") is .Some(items_rel) {
+                    if items_rel.get("data") is .Some(rel_data) {
+                        let rit = rel_data.elems()
+                        while true {
+                            let .Some(row) = rit.next(rel_data) else { break }
+                            let .Some(id_n) = row.get("id") else { continue }
+                            let .Some(id_s) = id_n.as_str() else { continue }
+                            if by_id.get_view(id_s) is .Some(pl) {
+                                out.push(pl.to_owned())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        by_id.for_each { _k, pl =>
+            out.push(pl.clone())
+        }
+    }
+    ParsedPage { items: move out, next_url: extract_next_link(root) }
+}
+
+test "parse v2 mixes single-resource data shape" {
+    let sample = """
+{
+  "data": {
+    "id": "me",
+    "type": "userNewReleaseMixes",
+    "relationships": {
+      "items": {
+        "data": [{"id": "mix-1", "type": "playlists"}]
+      }
+    }
+  },
+  "included": [
+    {"id": "mix-1", "type": "playlists", "attributes": {"name": "My New Arrivals", "numberOfItems": 20}}
+  ]
+}
+"""
+    let page = parse_v2_playlists(sample) catch { std.json.Bad { .. } => ParsedPage<Playlist> {} }
+    assert page.items.len() == 1
+    assert page.items[0].uuid == "mix-1"
+    assert page.items[0].title == "My New Arrivals"
+}
+
+test "parse v2 tracks jsonapi" {
+    let sample = """
+{
+  "data": [
+    {"id": "101", "type": "tracks", "meta": {"itemId": "abc-1", "addedAt": "2026-01-01T00:00:00Z"}}
+  ],
+  "included": [
+    {"id": "10", "type": "artists", "attributes": {"name": "Daft Punk"}},
+    {"id": "20", "type": "albums", "attributes": {"title": "Discovery", "mediaTags": ["LOSSLESS"]}},
+    {
+      "id": "101",
+      "type": "tracks",
+      "attributes": {"title": "One More Time", "duration": "PT5M20S", "explicit": false, "mediaTags": ["HIRES_LOSSLESS", "LOSSLESS"]},
+      "relationships": {
+        "artists": {"data": [{"id": "10", "type": "artists"}]},
+        "albums": {"data": [{"id": "20", "type": "albums"}]}
+      }
+    }
+  ],
+  "links": {"next": "/userCollectionTracks/me/relationships/items?page[cursor]=xyz"}
+}
+"""
+    let page = try parse_v2_tracks(sample)
+    assert page.is_ok()
+    let .Ok(p) = move page else { return }
+    assert p.items.len() == 1
+    assert p.items[0].id == 101
+    assert p.items[0].title == "One More Time"
+    assert p.items[0].duration == 320
+    assert p.items[0].album_title == "Discovery"
+    assert track_all_artist_names(p.items[0]) == "Daft Punk"
+    assert p.next_url == .Some("https://openapi.tidal.com/v2/userCollectionTracks/me/relationships/items?page[cursor]=xyz")
+}

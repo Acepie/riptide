@@ -1,0 +1,209 @@
+namespace riptide
+
+@derive(Eq)
+pub struct ArtistRef {
+    pub name: str = ""
+}
+
+@derive(Eq)
+pub struct Artist {
+    pub id: u64 = 0
+    pub name: str = ""
+    pub added_at: Option<str> = .None
+}
+
+pub fn artist_share_url(a: Artist) -> str {
+    "https://tidal.com/browse/artist/${a.id}"
+}
+
+@derive(Eq)
+pub struct MediaMetadata {
+    pub tags: Vec<str> = []
+}
+
+pub fn has_tag(tags: [str], target: str) -> bool {
+    for t in tags {
+        if t == target {
+            return true
+        }
+    }
+    false
+}
+
+pub fn quality_badge_for(tags: [str], atmos_enabled: bool) -> Option<str> {
+    if has_tag(tags, "HIRES_LOSSLESS") {
+        .Some("MAX")
+    } else if atmos_enabled && has_tag(tags, "DOLBY_ATMOS") {
+        .Some("ATMOS")
+    } else if has_tag(tags, "LOSSLESS") {
+        .Some("HI-FI")
+    } else {
+        .None
+    }
+}
+
+pub fn atmos_only(tags: [str]) -> bool {
+    has_tag(tags, "DOLBY_ATMOS") && !has_tag(tags, "LOSSLESS") && !has_tag(tags, "HIRES_LOSSLESS")
+}
+
+pub fn cover_art_url(cover: str) -> str {
+    if cover.starts_with("http") {
+        cover.clone()
+    } else {
+        let path = cover.replace("-", "/")
+        "https://resources.tidal.com/images/$path/320x320.jpg"
+    }
+}
+
+@derive(Eq)
+pub struct Album {
+    pub id: u64 = 0
+    pub title: str = ""
+    pub number_of_tracks: Option<u32> = .None
+    pub release_date: Option<str> = .None
+    pub cover: Option<str> = .None
+    pub artist: Option<ArtistRef> = .None
+    pub tags: Vec<str> = []
+    pub added_at: Option<str> = .None
+    pub album_type: Option<str> = .None
+}
+
+pub fn album_quality_badge(a: Album, atmos_enabled: bool) -> Option<str> {
+    quality_badge_for(a.tags, atmos_enabled)
+}
+
+pub fn album_is_atmos_only(a: Album) -> bool {
+    atmos_only(a.tags)
+}
+
+pub fn album_artist_name(a: Album) -> str {
+    match a.artist {
+        .Some(ar) => ar.name.clone()
+        .None => ""
+    }
+}
+
+@derive(Eq)
+pub struct Track {
+    pub id: u64 = 0
+    pub title: str = ""
+    pub duration: u32 = 0
+    pub track_number: Option<u32> = .None
+    pub volume_number: Option<u32> = .None
+    pub explicit: bool = false
+    pub artists: Vec<ArtistRef> = []
+    pub album_id: u64 = 0
+    pub album_title: str = ""
+    pub album_cover: Option<str> = .None
+    pub tags: Vec<str> = []
+    pub item_id: Option<str> = .None
+    pub added_at: Option<str> = .None
+}
+
+pub fn track_quality_badge(t: Track, atmos_enabled: bool) -> Option<str> {
+    quality_badge_for(t.tags, atmos_enabled)
+}
+
+pub fn track_is_atmos_only(t: Track) -> bool {
+    atmos_only(t.tags)
+}
+
+pub fn track_all_artist_names(t: Track) -> str {
+    if t.artists.is_empty() {
+        return ""
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..t.artists.len() {
+        if i > 0 {
+            out.push_str(", ")
+        }
+        out.push_str(t.artists[i].name)
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+pub fn format_duration(secs: u32) -> str {
+    let m = secs / 60
+    let s = secs % 60
+    if s < 10 {
+        "$m:0$s"
+    } else {
+        "$m:$s"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PlaylistKind {
+    Owned
+    Followed
+    Editorial
+}
+
+@derive(Eq)
+pub struct Playlist {
+    pub uuid: str = ""
+    pub title: str = ""
+    pub description: Option<str> = .None
+    pub number_of_tracks: u32 = 0
+    pub duration: u32 = 0
+    pub image: Option<str> = .None
+    pub playlist_type: str = ""
+    pub added_at: Option<str> = .None
+}
+
+pub fn playlist_kind(p: Playlist, owned: Set<str>) -> PlaylistKind {
+    if owned.contains(p.uuid) {
+        .Owned
+    } else if p.playlist_type == "EDITORIAL" {
+        .Editorial
+    } else {
+        .Followed
+    }
+}
+
+@derive(Copy, Eq)
+pub enum LoginMethod {
+    Device
+    HiRes
+}
+
+@derive(Copy, Eq)
+pub struct DeliveredQuality {
+    pub bit_depth: u32 = 0
+    pub sample_rate: u32 = 0
+}
+
+@derive(std.Json)
+pub struct UserConfig {
+    pub access_token: Option<str> = .None
+    pub refresh_token: Option<str> = .None
+    pub expires_at: Option<u64> = .None
+    pub session_id: Option<str> = .None
+    pub country_code: Option<str> = .None
+    pub user_id: Option<u64> = .None
+    pub login: Option<str> = .None
+}
+
+pub fn ascii_lowercase(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+test "models quality badge and atmos_only" {
+    assert quality_badge_for(["HIRES_LOSSLESS", "LOSSLESS"], false) == .Some("MAX")
+    assert quality_badge_for(["DOLBY_ATMOS"], true) == .Some("ATMOS")
+    assert quality_badge_for(["DOLBY_ATMOS"], false) == .None
+    assert atmos_only(["DOLBY_ATMOS"])
+    assert !atmos_only(["DOLBY_ATMOS", "LOSSLESS"])
+    assert format_duration(185) == "3:05"
+    assert format_duration(60) == "1:00"
+    assert ascii_lowercase("Hello WORLD 123") == "hello world 123"
+}

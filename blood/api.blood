@@ -1,0 +1,370 @@
+namespace riptide
+
+const AUTH_BASE: str = "https://auth.tidal.com/v1/oauth2"
+const DEVICE_CLIENT_ID: str = "4N3n6Q1x95LL5K7p"
+const DEVICE_CLIENT_SECRET: str = "oKOXfJW371cX6xaZ0PyhgGNBdNLlBZd4AKKYougMjik="
+const HIRES_CLIENT_ID: str = "6BDSRdpK9hqEBTgU"
+const HIRES_CLIENT_SECRET: str = "xeuPmY7nbpZ9IIbLAcQ93shka1VNheUAqN6IcszjTG8="
+
+pub struct LoadedCreds {
+    pub access_token: str = ""
+    pub refresh_token: str = ""
+    pub country_code: str = "US"
+    pub login: str = "device"
+}
+
+fn config_file_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    let mac_dir = "$home/Library/Application Support"
+    let mac_exists = std.sys.Fs.exists(mac_dir) catch { std.sys.IoError { .. } => false }
+    if mac_exists {
+        .Some("$mac_dir/riptide/config.json")
+    } else {
+        .Some("$home/.config/riptide/config.json")
+    }
+}
+
+fn base64_encode(input: str) -> str {
+    let tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.with_capacity(((input.len() + 2) / 3) * 4)
+    let i: u64 = 0
+    while i < input.len() {
+        let b0 = input.byte(i).to_u64()
+        let b1 = if i + 1 < input.len() { input.byte(i + 1).to_u64() } else { 0 }
+        let b2 = if i + 2 < input.len() { input.byte(i + 2).to_u64() } else { 0 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        out.push_byte(tbl.byte((triple >> 18) & 63))
+        out.push_byte(tbl.byte((triple >> 12) & 63))
+        if i + 1 < input.len() {
+            out.push_byte(tbl.byte((triple >> 6) & 63))
+        } else {
+            out.push_byte(61)
+        }
+        if i + 2 < input.len() {
+            out.push_byte(tbl.byte(triple & 63))
+        } else {
+            out.push_byte(61)
+        }
+        i += 3
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+fn basic_auth_for(login: str) -> (str, str) {
+    if login == "hires" {
+        (HIRES_CLIENT_ID, "Basic ${base64_encode("$HIRES_CLIENT_ID:$HIRES_CLIENT_SECRET")}")
+    } else {
+        (DEVICE_CLIENT_ID, "Basic ${base64_encode("$DEVICE_CLIENT_ID:$DEVICE_CLIENT_SECRET")}")
+    }
+}
+
+pub fn load_tidal_creds() -> Option<LoadedCreds> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = config_file_path() else { return .None }
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return .None
+    }
+    let raw = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None }
+    let doc = std.json.Doc.parse(raw) catch { std.json.Bad { .. } => return .None }
+    let root = doc.root()
+    let token = match root.get("access_token") {
+        .Some(n) => n.as_str() ?? ""
+        .None => ""
+    }
+    let refresh = match root.get("refresh_token") {
+        .Some(n) => n.as_str() ?? ""
+        .None => ""
+    }
+    let cc = match root.get("country_code") {
+        .Some(n) => n.as_str() ?? "US"
+        .None => "US"
+    }
+    let login = match root.get("login") {
+        .Some(n) => n.as_str() ?? "device"
+        .None => "device"
+    }
+    .Some(LoadedCreds {
+        access_token: move token
+        refresh_token: move refresh
+        country_code: move cc
+        login: move login
+    })
+}
+
+fn save_creds_file(creds: LoadedCreds) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = config_file_path() else { return }
+    if (try std.path.parent(path)) is .Ok(dir) {
+        std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => () }
+    }
+    let w = std.json.Writer.new()
+    w.object { mut w =>
+        w.field_str("access_token", creds.access_token)
+        w.field_str("refresh_token", creds.refresh_token)
+        w.field_str("country_code", creds.country_code)
+        w.field_str("login", creds.login)
+    }
+    let json = w.finish()
+    std.sys.write_text(path, json) catch { std.sys.IoError { .. } => () }
+}
+
+pub fn refresh_access_token(mut creds: LoadedCreds) -> bool needs { http.Client } {
+    if creds.refresh_token.is_empty() {
+        return false
+    }
+    let (cid, auth_hdr) = basic_auth_for(creds.login)
+    let form = "grant_type=refresh_token&refresh_token=${creds.refresh_token}&client_id=$cid"
+    let opts = http.RequestOptions {
+        headers: [
+            ("Content-Type", "application/x-www-form-urlencoded")
+            ("Authorization", auth_hdr)
+        ]
+    }
+    let resp = http.Client.post("$AUTH_BASE/token", .Text { data: form }, opts) catch { _ => return false }
+    if !resp.is_ok() {
+        return false
+    }
+    let body = resp.text() catch { _ => return false }
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return false }
+    let root = doc.root()
+    let .Some(tok_n) = root.get("access_token") else { return false }
+    let .Some(new_tok) = tok_n.as_str() else { return false }
+    if new_tok.is_empty() {
+        return false
+    }
+    creds.access_token = move new_tok
+    if root.get("user") is .Some(u) {
+        if u.get("countryCode") is .Some(cc_n) {
+            if cc_n.as_str() is .Some(cc) {
+                creds.country_code = move cc
+            }
+        }
+    }
+    true
+}
+
+pub fn run_device_login() -> Option<LoadedCreds> needs { std.sys.Stdio, std.sys.Clock, http.Client, std.sys.Env, std.sys.Fs } {
+    let form = "client_id=$DEVICE_CLIENT_ID&scope=r_usr+w_usr+w_sub"
+    let opts = http.RequestOptions {
+        headers: [("Content-Type", "application/x-www-form-urlencoded")]
+    }
+    let resp = http.Client.post("$AUTH_BASE/device_authorization", .Text { data: form }, opts) catch { _ => return .None }
+    if !resp.is_ok() {
+        return .None
+    }
+    let body = resp.text() catch { _ => return .None }
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return .None }
+    let root = doc.root()
+    let .Some(dc_n) = root.get("deviceCode") else { return .None }
+    let .Some(device_code) = dc_n.as_str() else { return .None }
+    let uri = match root.get("verificationUriComplete") {
+        .Some(n) => n.as_str() ?? "https://link.tidal.com"
+        .None => "https://link.tidal.com"
+    }
+    let user_code = match root.get("userCode") {
+        .Some(n) => n.as_str() ?? ""
+        .None => ""
+    }
+    let interval_s = match root.get("interval") {
+        .Some(n) => n.as_u64() ?? 5
+        .None => 5
+    }
+
+    std.sys.Stdio.write_out("Tidal login required.\nOpen: https://$uri\nCode: $user_code\nWaiting for authorization...\n") catch { std.sys.IoError { .. } => () }
+
+    let (_, auth_hdr) = basic_auth_for("device")
+    for _ in 0..60 {
+        std.sys.Clock.sleep(std.time.seconds(interval_s.to_i64()))
+        let poll_form = "client_id=$DEVICE_CLIENT_ID&device_code=$device_code&grant_type=urn:ietf:params:oauth:grant-type:device_code&scope=r_usr+w_usr+w_sub"
+        let poll_opts = http.RequestOptions {
+            headers: [
+                ("Content-Type", "application/x-www-form-urlencoded")
+                ("Authorization", auth_hdr.clone())
+            ]
+        }
+        let pr = http.Client.post("$AUTH_BASE/token", .Text { data: poll_form }, poll_opts) catch { _ => continue }
+        if !pr.is_ok() {
+            continue
+        }
+        let pbody = pr.text() catch { _ => continue }
+        let pdoc = std.json.Doc.parse(pbody) catch { std.json.Bad { .. } => continue }
+        let proot = pdoc.root()
+        let .Some(at_n) = proot.get("access_token") else { continue }
+        let .Some(at) = at_n.as_str() else { continue }
+        let rt = match proot.get("refresh_token") {
+            .Some(n) => n.as_str() ?? ""
+            .None => ""
+        }
+        let cc = match proot.get("user") {
+            .Some(u) => match u.get("countryCode") {
+                .Some(cn) => cn.as_str() ?? "US"
+                .None => "US"
+            }
+            .None => "US"
+        }
+        let creds = LoadedCreds {
+            access_token: move at
+            refresh_token: move rt
+            country_code: move cc
+            login: "device"
+        }
+        save_creds_file(creds)
+        return .Some(move creds)
+    }
+    .None
+}
+
+pub fn ensure_tidal_creds() -> Option<LoadedCreds> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
+    if load_tidal_creds() is .Some(creds) {
+        if !creds.refresh_token.is_empty() {
+            if refresh_access_token(mut creds) {
+                return .Some(move creds)
+            }
+        }
+        if !creds.access_token.is_empty() {
+            return .Some(move creds)
+        }
+    }
+    run_device_login()
+}
+
+pub fn fetch_favorite_tracks(creds: LoadedCreds, max_pages: u64) -> Vec<Track> needs { http.Client } {
+    let all: Vec<Track> = []
+    let next: Option<str> = .Some("$OPENAPI_BASE/userCollectionTracks/me/relationships/items?countryCode=${creds.country_code}&include=items.artists,items.albums")
+    let pages: u64 = 0
+    provide { http.Client.Bearer(creds.access_token.clone()) } {
+        while pages < max_pages {
+            let .Some(url) = move next else { break }
+            let resp = http.Client.get(url) catch { _ => break }
+            if !resp.is_ok() { break }
+            let body = resp.text() catch { _ => break }
+            let page = parse_v2_tracks(body) catch { std.json.Bad { .. } => break }
+            for tr in move page.items { all.push(move tr) }
+            next = move page.next_url
+            pages += 1
+        }
+    }
+    all
+}
+
+pub fn fetch_artists(creds: LoadedCreds, max_pages: u64) -> Vec<Artist> needs { http.Client } {
+    let all: Vec<Artist> = []
+    let next: Option<str> = .Some("$OPENAPI_BASE/userCollectionArtists/me/relationships/items?countryCode=${creds.country_code}&include=items")
+    let pages: u64 = 0
+    provide { http.Client.Bearer(creds.access_token.clone()) } {
+        while pages < max_pages {
+            let .Some(url) = move next else { break }
+            let resp = http.Client.get(url) catch { _ => break }
+            if !resp.is_ok() { break }
+            let body = resp.text() catch { _ => break }
+            let page = parse_v2_artists(body) catch { std.json.Bad { .. } => break }
+            for a in move page.items { all.push(move a) }
+            next = move page.next_url
+            pages += 1
+        }
+    }
+    all
+}
+
+pub fn fetch_albums(creds: LoadedCreds, max_pages: u64) -> Vec<Album> needs { http.Client } {
+    let all: Vec<Album> = []
+    let next: Option<str> = .Some("$OPENAPI_BASE/userCollectionAlbums/me/relationships/items?countryCode=${creds.country_code}&include=items.artists")
+    let pages: u64 = 0
+    provide { http.Client.Bearer(creds.access_token.clone()) } {
+        while pages < max_pages {
+            let .Some(url) = move next else { break }
+            let resp = http.Client.get(url) catch { _ => break }
+            if !resp.is_ok() { break }
+            let body = resp.text() catch { _ => break }
+            let page = parse_v2_albums(body) catch { std.json.Bad { .. } => break }
+            for a in move page.items { all.push(move a) }
+            next = move page.next_url
+            pages += 1
+        }
+    }
+    all
+}
+
+pub fn fetch_playlists(creds: LoadedCreds, max_pages: u64) -> Vec<Playlist> needs { http.Client } {
+    let all: Vec<Playlist> = []
+    let next: Option<str> = .Some("$OPENAPI_BASE/userCollectionPlaylists/me/relationships/items?countryCode=${creds.country_code}&include=items")
+    let pages: u64 = 0
+    provide { http.Client.Bearer(creds.access_token.clone()) } {
+        while pages < max_pages {
+            let .Some(url) = move next else { break }
+            let resp = http.Client.get(url) catch { _ => break }
+            if !resp.is_ok() { break }
+            let body = resp.text() catch { _ => break }
+            let page = parse_v2_playlists(body) catch { std.json.Bad { .. } => break }
+            for p in move page.items { all.push(move p) }
+            next = move page.next_url
+            pages += 1
+        }
+    }
+    all
+}
+
+pub fn fetch_tracks_from_url(creds: LoadedCreds, initial_url: str, max_pages: u64) -> Vec<Track> needs { http.Client } {
+    let all: Vec<Track> = []
+    let next: Option<str> = .Some(initial_url.clone())
+    let pages: u64 = 0
+    provide { http.Client.Bearer(creds.access_token.clone()) } {
+        while pages < max_pages {
+            let .Some(url) = move next else { break }
+            let resp = http.Client.get(url) catch { _ => break }
+            if !resp.is_ok() { break }
+            let body = resp.text() catch { _ => break }
+            let page = parse_v2_tracks(body) catch { std.json.Bad { .. } => break }
+            for tr in move page.items { all.push(move tr) }
+            next = move page.next_url
+            pages += 1
+        }
+    }
+    all
+}
+
+pub fn fetch_album_tracks(creds: LoadedCreds, album_id: u64) -> Vec<Track> needs { http.Client } {
+    fetch_tracks_from_url(
+        creds,
+        "$OPENAPI_BASE/albums/$album_id/relationships/items?countryCode=${creds.country_code}&include=items.artists,items.albums",
+        5,
+    )
+}
+
+pub fn fetch_playlist_tracks(creds: LoadedCreds, uuid: str) -> Vec<Track> needs { http.Client } {
+    fetch_tracks_from_url(
+        creds,
+        "$OPENAPI_BASE/playlists/$uuid/relationships/items?countryCode=${creds.country_code}&include=items.artists,items.albums",
+        5,
+    )
+}
+
+pub fn fetch_artist_tracks(creds: LoadedCreds, artist_id: u64) -> Vec<Track> needs { http.Client } {
+    fetch_tracks_from_url(
+        creds,
+        "$OPENAPI_BASE/artists/$artist_id/relationships/tracks?locale=en-US&include=tracks.albums,tracks.artists&collapseBy=FINGERPRINT",
+        3,
+    )
+}
+
+fn fetch_mixes(creds: LoadedCreds, endpoint: str) -> Vec<Playlist> needs { http.Client } {
+    let url = "$OPENAPI_BASE$endpoint?locale=en-US&include=items,items.coverArt"
+    provide { http.Client.Bearer(creds.access_token.clone()) } {
+        let resp = http.Client.get(url) catch { _ => return [] }
+        if !resp.is_ok() { return [] }
+        let body = resp.text() catch { _ => return [] }
+        let page = parse_v2_playlists(body) catch { std.json.Bad { .. } => return [] }
+        page.items
+    }
+}
+
+pub fn fetch_new_release_mixes(creds: LoadedCreds) -> Vec<Playlist> needs { http.Client } {
+    fetch_mixes(creds, "/userNewReleaseMixes/me")
+}
+
+pub fn fetch_daily_mixes(creds: LoadedCreds) -> Vec<Playlist> needs { http.Client } {
+    fetch_mixes(creds, "/userDailyMixes/me")
+}
+
+pub fn fetch_discovery_mixes(creds: LoadedCreds) -> Vec<Playlist> needs { http.Client } {
+    fetch_mixes(creds, "/userDiscoveryMixes/me")
+}

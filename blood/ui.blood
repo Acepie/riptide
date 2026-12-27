@@ -1,0 +1,808 @@
+namespace riptide
+
+pub enum UiMsg {
+    Noop
+    Quit
+    HomeNewReleases(Vec<Playlist>)
+    HomeDailyMixes(Vec<Playlist>)
+    HomeDiscoveryMixes(Vec<Playlist>)
+}
+
+fn tui_rgb(c: Rgb) -> tui.Color {
+    tui.Color.rgb(c.r, c.g, c.b)
+}
+
+fn repeat_glyph(glyph: str, count: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(count * glyph.len())
+    for _ in 0..count {
+        out.push_str(glyph)
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+pub fn progress_filled_cells(pos_secs: f64, dur_secs: f64, bar_width: u64) -> u64 {
+    if bar_width == 0 || dur_secs <= 0.0 || pos_secs <= 0.0 {
+        return 0
+    }
+    let ratio = pos_secs / dur_secs
+    if ratio >= 1.0 {
+        return bar_width
+    }
+    let filled = (ratio * bar_width.to_f64()).to_u64()
+    if filled > bar_width { bar_width } else { filled }
+}
+
+fn draw_help_row(mut v: tui.View<UiMsg>, key: str, desc: str, accent: tui.Color, fg: tui.Color) {
+    v.rich(tui.TextOptions { width: .Fill }) { mut v =>
+        v.span("  $key", tui.Style { foreground: accent, bold: true })
+        v.span(desc, tui.Style { foreground: fg })
+    }
+}
+
+fn draw_help_menu(mut v: tui.View<UiMsg>, accent: tui.Color, fg: tui.Color, muted: tui.Color) {
+    v.text("Keybindings  [Esc / ? to close]", tui.TextOptions { foreground: accent, bold: true })
+    v.text("", tui.TextOptions {})
+    v.text("Navigation", tui.TextOptions { foreground: muted, bold: true })
+    draw_help_row(mut v, "j / k / ↑ / ↓   ", "Move selection down / up", accent, fg)
+    draw_help_row(mut v, "h / l / ← / →   ", "Switch Home section (on Home tab)", accent, fg)
+    draw_help_row(mut v, "1–5 / Tab       ", "Switch tab / next tab", accent, fg)
+    draw_help_row(mut v, "Enter           ", "Play or open selected item", accent, fg)
+    draw_help_row(mut v, "Esc / Backspace ", "Go back from Artist detail", accent, fg)
+    v.text("", tui.TextOptions {})
+    v.text("Playback", tui.TextOptions { foreground: muted, bold: true })
+    draw_help_row(mut v, "Space           ", "Play / pause", accent, fg)
+    draw_help_row(mut v, "n / p           ", "Next / previous track", accent, fg)
+    draw_help_row(mut v, "z               ", "Toggle shuffle (or shuffle-play if queue empty)", accent, fg)
+    draw_help_row(mut v, "R / Z           ", "Cycle repeat mode (Off / Queue / Track)", accent, fg)
+    v.text("", tui.TextOptions {})
+    v.text("Seeking & Volume", tui.TextOptions { foreground: muted, bold: true })
+    draw_help_row(mut v, ", / . / ← / →   ", "Seek backward / forward 5s", accent, fg)
+    draw_help_row(mut v, "< / >           ", "Seek backward / forward 30s", accent, fg)
+    draw_help_row(mut v, "0               ", "Seek to start of track", accent, fg)
+    draw_help_row(mut v, "+ / = / -       ", "Volume up / down", accent, fg)
+    v.text("", tui.TextOptions {})
+    v.text("General", tui.TextOptions { foreground: muted, bold: true })
+    draw_help_row(mut v, "t               ", "Toggle queue sidebar", accent, fg)
+    draw_help_row(mut v, "?               ", "Toggle this keybind menu", accent, fg)
+    draw_help_row(mut v, "q / Q           ", "Quit", accent, fg)
+}
+
+fn draw_home_mix_list(
+    mut list: StatefulList<Playlist>,
+    loading: bool,
+    mut v: tui.View<UiMsg>,
+    sec_h: u64,
+    row_w: u64,
+    accent: tui.Color,
+    fg: tui.Color,
+    muted: tui.Color,
+    surface: tui.Color,
+    bg: tui.Color,
+) {
+    let n = list.visible_len()
+    if loading && n == 0 {
+        v.text("Loading...", tui.TextOptions { foreground: muted })
+        return
+    }
+    if n == 0 {
+        v.text("No items", tui.TextOptions { foreground: muted })
+        return
+    }
+    let off = list.viewport.compute_offset(list.selected, n, sec_h)
+    let end = if off + sec_h < n { off + sec_h } else { n }
+    for vis in off..end {
+        let .Some(real_i) = list.visible_index(vis) else { continue }
+        let is_sel = vis == list.selected
+        let pl = list.items[real_i]
+        let line = truncate_to_width(pl.title, row_w)
+        v.text_untrusted(line, tui.TextOptions {
+            width: .Fill
+            foreground: if is_sel { accent } else { fg }
+            background: if is_sel { surface } else { bg }
+            bold: is_sel
+        })
+    }
+}
+
+pub fn draw_app(mut app: App, mut v: tui.View<UiMsg>) {
+    let p = app.palette
+    let bg = tui_rgb(p.bg)
+    let surface = tui_rgb(p.surface)
+    let border = tui_rgb(p.border)
+    let fg = tui_rgb(p.text)
+    let muted = tui_rgb(p.muted)
+    let accent = tui_rgb(p.accent)
+
+    let total_w = v.width().to_u64()
+    let total_h = v.height().to_u64()
+    let show_queue = app.queue_visible && total_w >= 86
+    let list_w = if show_queue { total_w - 28 } else { total_w }
+    let list_h = if total_h > 8 { total_h - 8 } else { 1 }
+    let row_w = if list_w > 4 { list_w - 4 } else { 20 }
+
+    v.col(tui.Box {
+        width: .Fill
+        height: .Fill
+        background: bg
+    }) { mut v =>
+        v.row(tui.Box {
+            width: .Fill
+            height: .Fixed { cells: 1 }
+            background: surface
+            gap: 2
+        }) { mut v =>
+            let tabs: Vec<Tab> = [.Home, .Artists, .Albums, .Playlists, .Favorites]
+            for t in tabs {
+                let active = t == app.current_tab
+                let label = if active { "[${tab_name(t)}]" } else { " ${tab_name(t)} " }
+                v.text(label, tui.TextOptions {
+                    foreground: if active { accent } else { muted }
+                    bold: active
+                })
+            }
+        }
+
+        v.row(tui.Box {
+            width: .Fill
+            height: .Fill
+            gap: 1
+        }) { mut v =>
+            v.col(tui.Box {
+                width: .Fill
+                height: .Fill
+                border: .Single
+                border_color: border
+            }) { mut v =>
+                if app.show_help {
+                    draw_help_menu(mut v, accent, fg, muted)
+                } else if app.artist_detail is .Some(d) {
+                    let det = d.clone()
+                    v.text("← ${det.artist.name} — Top Tracks (${det.tracks.visible_len()})  [Esc to go back]", tui.TextOptions {
+                        foreground: accent
+                        bold: true
+                    })
+                    let n = det.tracks.visible_len()
+                    let dh = if list_h > 1 { list_h - 1 } else { 1 }
+                    let off = det.tracks.viewport.compute_offset(det.tracks.selected, n, dh)
+                    let end = if off + dh < n { off + dh } else { n }
+                    for vis in off..end {
+                        let .Some(real_i) = det.tracks.visible_index(vis) else { continue }
+                        let tr = det.tracks.items[real_i]
+                        let is_sel = vis == det.tracks.selected
+                        let is_fav = app.favorite_track_ids.contains(tr.id)
+                        let line = format_track_row(tr, row_w, app.atmos_enabled, is_fav)
+                        v.text_untrusted(line, tui.TextOptions {
+                            width: .Fill
+                            foreground: if is_sel { accent } else { fg }
+                            background: if is_sel { surface } else { bg }
+                            bold: is_sel
+                        })
+                    }
+                    app.artist_detail = .Some(move det)
+                } else {
+                match app.current_tab {
+                    .Home => {
+                        let nr_n = app.home_new_releases.visible_len()
+                        let dm_n = app.home_daily_mixes.visible_len()
+                        let dd_n = app.home_discovery_mixes.visible_len()
+                        v.row(tui.Box {
+                            width: .Fill
+                            height: .Fixed { cells: 1 }
+                            gap: 2
+                        }) { mut v =>
+                            let nr_active = app.home_section_focus == .NewReleases
+                            let dm_active = app.home_section_focus == .DailyMixes
+                            let dd_active = app.home_section_focus == .DiscoveryMixes
+                            let nr_lbl = if app.home_new_releases_loading { "New Releases (…)" } else { "New Releases ($nr_n)" }
+                            let dm_lbl = if app.home_daily_mixes_loading { "Daily Mixes (…)" } else { "Daily Mixes ($dm_n)" }
+                            let dd_lbl = if app.home_discovery_mixes_loading { "Daily Discovery (…)" } else { "Daily Discovery ($dd_n)" }
+                            v.text(if nr_active { "[$nr_lbl]" } else { " $nr_lbl " }, tui.TextOptions {
+                                foreground: if nr_active { accent } else { muted }
+                                bold: nr_active
+                            })
+                            v.text(if dm_active { "[$dm_lbl]" } else { " $dm_lbl " }, tui.TextOptions {
+                                foreground: if dm_active { accent } else { muted }
+                                bold: dm_active
+                            })
+                            v.text(if dd_active { "[$dd_lbl]" } else { " $dd_lbl " }, tui.TextOptions {
+                                foreground: if dd_active { accent } else { muted }
+                                bold: dd_active
+                            })
+                        }
+                        let sec_h = if list_h > 1 { list_h - 1 } else { 1 }
+                        match app.home_section_focus {
+                            .NewReleases => draw_home_mix_list(mut app.home_new_releases, app.home_new_releases_loading, mut v, sec_h, row_w, accent, fg, muted, surface, bg)
+                            .DailyMixes => draw_home_mix_list(mut app.home_daily_mixes, app.home_daily_mixes_loading, mut v, sec_h, row_w, accent, fg, muted, surface, bg)
+                            .DiscoveryMixes => draw_home_mix_list(mut app.home_discovery_mixes, app.home_discovery_mixes_loading, mut v, sec_h, row_w, accent, fg, muted, surface, bg)
+                        }
+                    }
+                    .Artists => {
+                        let n = app.artists.visible_len()
+                        let off = app.artists.viewport.compute_offset(app.artists.selected, n, list_h)
+                        let end = if off + list_h < n { off + list_h } else { n }
+                        for vis in off..end {
+                            let .Some(real_i) = app.artists.visible_index(vis) else { continue }
+                            let is_sel = vis == app.artists.selected
+                            let line = format_artist_row(app.artists.items[real_i], row_w)
+                            v.text_untrusted(line, tui.TextOptions {
+                                width: .Fill
+                                foreground: if is_sel { accent } else { fg }
+                                background: if is_sel { surface } else { bg }
+                                bold: is_sel
+                            })
+                        }
+                    }
+                    .Albums => {
+                        let n = app.fav_albums.visible_len()
+                        let off = app.fav_albums.viewport.compute_offset(app.fav_albums.selected, n, list_h)
+                        let end = if off + list_h < n { off + list_h } else { n }
+                        for vis in off..end {
+                            let .Some(real_i) = app.fav_albums.visible_index(vis) else { continue }
+                            let is_sel = vis == app.fav_albums.selected
+                            let line = format_album_row(app.fav_albums.items[real_i], row_w, app.atmos_enabled)
+                            v.text_untrusted(line, tui.TextOptions {
+                                width: .Fill
+                                foreground: if is_sel { accent } else { fg }
+                                background: if is_sel { surface } else { bg }
+                                bold: is_sel
+                            })
+                        }
+                    }
+                    .Playlists => {
+                        let n = app.playlists.visible_len()
+                        let off = app.playlists.viewport.compute_offset(app.playlists.selected, n, list_h)
+                        let end = if off + list_h < n { off + list_h } else { n }
+                        for vis in off..end {
+                            let .Some(real_i) = app.playlists.visible_index(vis) else { continue }
+                            let is_sel = vis == app.playlists.selected
+                            let line = format_playlist_row(app.playlists.items[real_i], row_w)
+                            v.text_untrusted(line, tui.TextOptions {
+                                width: .Fill
+                                foreground: if is_sel { accent } else { fg }
+                                background: if is_sel { surface } else { bg }
+                                bold: is_sel
+                            })
+                        }
+                    }
+                    .Favorites => {
+                        let n = app.favorites.visible_len()
+                        let off = app.favorites.viewport.compute_offset(app.favorites.selected, n, list_h)
+                        let end = if off + list_h < n { off + list_h } else { n }
+                        for vis in off..end {
+                            let .Some(real_i) = app.favorites.visible_index(vis) else { continue }
+                            let tr = app.favorites.items[real_i]
+                            let is_sel = vis == app.favorites.selected
+                            let is_fav = app.favorite_track_ids.contains(tr.id)
+                            let line = format_track_row(tr, row_w, app.atmos_enabled, is_fav)
+                            v.text_untrusted(line, tui.TextOptions {
+                                width: .Fill
+                                foreground: if is_sel { accent } else { fg }
+                                background: if is_sel { surface } else { bg }
+                                bold: is_sel
+                            })
+                        }
+                    }
+                }
+                }
+            }
+
+            if show_queue {
+                v.col(tui.Box {
+                    width: .Fixed { cells: 26 }
+                    height: .Fill
+                    border: .Single
+                    border_color: border
+                }) { mut v =>
+                    if app.cover_art is .Some(art) {
+                        for ry in 0..art.rows {
+                            v.rich(tui.TextOptions {}) { mut v =>
+                                for x in 0..art.cols {
+                                    let idx = ry * art.cols + x
+                                    v.span("▀", tui.Style {
+                                        foreground: tui_rgb(art.top[idx])
+                                        background: tui_rgb(art.bot[idx])
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    v.text("Queue (${app.now_playing.queue.len()})", tui.TextOptions {
+                        foreground: accent
+                        bold: true
+                    })
+                    let art_rows = match app.cover_art {
+                        .Some(a) => a.rows
+                        .None => 0
+                    }
+                    let q_avail = if list_h > art_rows + 1 { list_h - art_rows - 1 } else { 1 }
+                    let q_end = if app.now_playing.queue.len() < q_avail { app.now_playing.queue.len() } else { q_avail }
+                    for qi in 0..q_end {
+                        let qt = app.now_playing.queue[qi]
+                        let is_cur = qi == app.now_playing.queue_index
+                        let prefix = if is_cur { "▶ " } else { "  " }
+                        let line = "$prefix${truncate_to_width(qt.title, 22)}"
+                        v.text_untrusted(line, tui.TextOptions {
+                            foreground: if is_cur { accent } else { muted }
+                            bold: is_cur
+                        })
+                    }
+                }
+            }
+        }
+
+        v.col(tui.Box {
+            width: .Fill
+            height: .Fixed { cells: 4 }
+            background: surface
+            border: .Single
+            border_color: border
+        }) { mut v =>
+            let np_line = match app.now_playing.current_track_index() {
+                .Some(ci) => {
+                    let cur = app.now_playing.queue[ci]
+                    let state = if app.now_playing.paused { "⏸" } else { "▶" }
+                    let shuf = if app.now_playing.shuffle { " [SHUF]" } else { "" }
+                    let rpt = match app.now_playing.repeat {
+                        .Off => ""
+                        .Queue => " [RPT:Q]"
+                        .Track => " [RPT:1]"
+                    }
+                    let qual = match app.now_playing.delivered {
+                        .Some(d) => " ${d.bit_depth}b/${d.sample_rate / 1000}kHz"
+                        .None => ""
+                    }
+                    "$state ${cur.title} — ${track_all_artist_names(cur)}$qual$shuf$rpt"
+                }
+                .None => app.status_message.clone()
+            }
+            v.text_untrusted(np_line, tui.TextOptions {
+                width: .Fill
+                foreground: fg
+                bold: true
+            })
+
+            let inner_w = if total_w > 2 { total_w - 2 } else { 10 }
+            let dur_secs = if app.now_playing.duration_secs > 0.0 {
+                app.now_playing.duration_secs
+            } else {
+                match app.now_playing.current_track_index() {
+                    .Some(ci) => app.now_playing.queue[ci].duration.to_f64()
+                    .None => 0.0
+                }
+            }
+            let pos_secs = app.now_playing.position_secs
+            let pos_u = if pos_secs < 0.0 { 0u32 } else { pos_secs.to_u64().to_u32() }
+            let dur_u = if dur_secs < 0.0 { 0u32 } else { dur_secs.to_u64().to_u32() }
+            let left_lbl = "${format_duration(pos_u)} "
+            let right_lbl = " ${format_duration(dur_u)}"
+            let lbl_w = left_lbl.len() + right_lbl.len()
+            let bar_w = if inner_w > lbl_w + 2 { inner_w - lbl_w } else { 4 }
+            let filled = progress_filled_cells(pos_secs, dur_secs, bar_w)
+            let empty = bar_w - filled
+            v.rich(tui.TextOptions { width: .Fill }) { mut v =>
+                v.span(left_lbl, tui.Style { foreground: muted })
+                v.span(repeat_glyph("━", filled), tui.Style { foreground: accent })
+                v.span(repeat_glyph("─", empty), tui.Style { foreground: muted })
+                v.span(right_lbl, tui.Style { foreground: muted })
+            }
+        }
+    }
+}
+
+pub fn play_current_track(mut app: App, player: MpvPlayer) needs { http.Client, mpv.Native } {
+    let .Some(ci) = app.now_playing.current_track_index() else { return }
+    let tr = app.now_playing.queue[ci]
+    let .Some(creds) = app.creds else {
+        app.status_message = "Not authenticated"
+        return
+    }
+    match get_stream_url(creds, tr.id, app.atmos_enabled) {
+        .Some(info) => {
+            if info.bit_depth > 0 && info.sample_rate > 0 {
+                app.now_playing.delivered = .Some(DeliveredQuality {
+                    bit_depth: info.bit_depth
+                    sample_rate: info.sample_rate
+                })
+            } else {
+                app.now_playing.delivered = .None
+            }
+            if player.play_url(info.url) {
+                app.now_playing.playing = true
+                app.now_playing.paused = false
+                app.now_playing.position_secs = 0.0
+                app.now_playing.duration_secs = tr.duration.to_f64()
+                app.status_message = "Playing: ${tr.title}"
+                if tr.album_cover is .Some(cov) {
+                    let want_url = cover_art_url(cov)
+                    let already = match app.cover_art {
+                        .Some(a) => a.url == want_url
+                        .None => false
+                    }
+                    if !already {
+                        app.cover_art = fetch_cover_art(cov, 24, 10)
+                    }
+                }
+            } else {
+                app.status_message = "Failed to start mpv"
+            }
+        }
+        .None => {
+            app.status_message = "No stream URL available for ${tr.title}"
+        }
+    }
+}
+
+fn start_queue(mut app: App, player: MpvPlayer, move tracks: Vec<Track>, start: u64, shuffle_seed: Option<u64>) needs { http.Client, mpv.Native } {
+    if tracks.is_empty() {
+        return
+    }
+    match shuffle_seed {
+        .Some(seed) => app.now_playing.set_queue_shuffled(move tracks, seed)
+        .None => app.now_playing.set_queue(move tracks, start)
+    }
+    play_current_track(mut app, player)
+}
+
+pub fn handle_enter(mut app: App, player: MpvPlayer) needs { http.Client, mpv.Native } {
+    queue_or_open_selected(mut app, player, .None)
+}
+
+fn queue_or_open_selected(mut app: App, player: MpvPlayer, shuffle_seed: Option<u64>) needs { http.Client, mpv.Native } {
+    if app.artist_detail is .Some(d) {
+        let tracks: Vec<Track> = []
+        for i in 0..d.tracks.visible_len() {
+            if d.tracks.visible_index(i) is .Some(real_i) {
+                tracks.push(d.tracks.items[real_i].clone())
+            }
+        }
+        let start = d.tracks.selected
+        start_queue(mut app, player, move tracks, start, shuffle_seed)
+        return
+    }
+    match app.current_tab {
+        .Favorites => {
+            if shuffle_seed is .Some(seed) {
+                let tracks: Vec<Track> = []
+                for i in 0..app.favorites.visible_len() {
+                    if app.favorites.visible_index(i) is .Some(real_i) {
+                        tracks.push(app.favorites.items[real_i].clone())
+                    }
+                }
+                start_queue(mut app, player, move tracks, 0, .Some(seed))
+            } else {
+                app.play_selected_favorite()
+                play_current_track(mut app, player)
+            }
+        }
+        .Albums => {
+            let .Some(idx) = app.fav_albums.selected_index() else { return }
+            let alb = app.fav_albums.items[idx]
+            if app.creds is .Some(creds) {
+                let tracks = fetch_album_tracks(creds, alb.id)
+                if !tracks.is_empty() {
+                    start_queue(mut app, player, move tracks, 0, shuffle_seed)
+                } else {
+                    app.status_message = "No tracks found for album: ${alb.title}"
+                }
+            }
+        }
+        .Playlists => {
+            let .Some(idx) = app.playlists.selected_index() else { return }
+            let pl = app.playlists.items[idx]
+            if app.creds is .Some(creds) {
+                let tracks = fetch_playlist_tracks(creds, pl.uuid)
+                if !tracks.is_empty() {
+                    start_queue(mut app, player, move tracks, 0, shuffle_seed)
+                } else {
+                    app.status_message = "No tracks found for playlist: ${pl.title}"
+                }
+            }
+        }
+        .Artists => {
+            let .Some(idx) = app.artists.selected_index() else { return }
+            let ar = app.artists.items[idx]
+            if app.creds is .Some(creds) {
+                let tracks = fetch_artist_tracks(creds, ar.id)
+                if shuffle_seed is .Some(seed) {
+                    if !tracks.is_empty() {
+                        start_queue(mut app, player, move tracks, 0, .Some(seed))
+                    } else {
+                        app.status_message = "No tracks found for artist: ${ar.name}"
+                    }
+                } else {
+                    let list: StatefulList<Track> = StatefulList.new()
+                    let n = tracks.len()
+                    list.append_page(move tracks, .None)
+                    list.set_hide_atmos(!app.atmos_enabled)
+                    app.artist_detail = .Some(ArtistDetail { artist: ar.clone(), tracks: move list })
+                    app.status_message = "Artist: ${ar.name} ($n tracks)"
+                }
+            }
+        }
+        .Home => {
+            let sel: Option<Playlist> = match app.home_section_focus {
+                .NewReleases => match app.home_new_releases.selected_index() {
+                    .Some(idx) => .Some(app.home_new_releases.items[idx].clone())
+                    .None => .None
+                }
+                .DailyMixes => match app.home_daily_mixes.selected_index() {
+                    .Some(idx) => .Some(app.home_daily_mixes.items[idx].clone())
+                    .None => .None
+                }
+                .DiscoveryMixes => match app.home_discovery_mixes.selected_index() {
+                    .Some(idx) => .Some(app.home_discovery_mixes.items[idx].clone())
+                    .None => .None
+                }
+            }
+            let .Some(pl) = move sel else { return }
+            if app.creds is .Some(creds) {
+                let tracks = fetch_playlist_tracks(creds, pl.uuid)
+                if !tracks.is_empty() {
+                    start_queue(mut app, player, move tracks, 0, shuffle_seed)
+                } else {
+                    app.status_message = "No tracks found for mix: ${pl.title}"
+                }
+            }
+        }
+    }
+}
+
+const KEY_BACKSPACE_CTRL: u32 = 8
+const KEY_TAB: u32 = '\t'
+const KEY_ENTER: u32 = '\r'
+const KEY_ESC: u32 = 27
+const KEY_SPACE: u32 = ' '
+const KEY_VOL_UP: u32 = '+'
+const KEY_SEEK_BACK: u32 = ','
+const KEY_VOL_DOWN: u32 = '-'
+const KEY_SEEK_FWD: u32 = '.'
+const KEY_SEEK_BACK_BIG: u32 = '<'
+const KEY_SEEK_FWD_BIG: u32 = '>'
+const KEY_SEEK_START: u32 = '0'
+const KEY_TAB_1: u32 = '1'
+const KEY_TAB_2: u32 = '2'
+const KEY_TAB_3: u32 = '3'
+const KEY_TAB_4: u32 = '4'
+const KEY_TAB_5: u32 = '5'
+const KEY_VOL_UP_EQ: u32 = '='
+const KEY_HELP: u32 = '?'
+const KEY_QUIT_UPPER: u32 = 'Q'
+const KEY_REPEAT_R: u32 = 'R'
+const KEY_REPEAT_Z: u32 = 'Z'
+const KEY_NAV_LEFT: u32 = 'h'
+const KEY_NAV_DOWN: u32 = 'j'
+const KEY_NAV_UP: u32 = 'k'
+const KEY_NAV_RIGHT: u32 = 'l'
+const KEY_NEXT: u32 = 'n'
+const KEY_PREV: u32 = 'p'
+const KEY_QUIT: u32 = 'q'
+const KEY_TOGGLE_QUEUE: u32 = 't'
+const KEY_SHUFFLE: u32 = 'z'
+const KEY_BACKSPACE: u32 = 127
+
+fn seek_relative(mut app: App, player: MpvPlayer, delta_secs: i64) needs { mpv.Native } {
+    player.seek(delta_secs)
+    let next = app.now_playing.position_secs + delta_secs.to_f64()
+    let clamped = if next < 0.0 {
+        0.0
+    } else if app.now_playing.duration_secs > 0.0 && next > app.now_playing.duration_secs {
+        app.now_playing.duration_secs
+    } else {
+        next
+    }
+    app.now_playing.position_secs = clamped
+}
+
+pub fn handle_terminal_event(mut app: App, player: MpvPlayer, ev: terminal.Event, _raw: [u8]) -> tui.Action needs { http.Client, mpv.Native, std.sys.Clock } {
+    match ev {
+        .Key { code, kind, .. } => {
+            if kind == terminal.KEY_RELEASE {
+                return .None
+            }
+            if app.show_help {
+                if code == KEY_ESC || code == KEY_HELP || code == KEY_QUIT || code == KEY_QUIT_UPPER {
+                    app.show_help = false
+                    return .Redraw
+                }
+                return .None
+            }
+            if code == KEY_HELP {
+                app.show_help = true
+                .Redraw
+            } else if code == KEY_QUIT || code == KEY_QUIT_UPPER {
+                app.should_quit = true
+                .Quit
+            } else if code == KEY_ESC || code == KEY_BACKSPACE || code == KEY_BACKSPACE_CTRL {
+                if app.artist_detail.is_some() {
+                    app.artist_detail = .None
+                    .Redraw
+                } else {
+                    .None
+                }
+            } else if code == KEY_NAV_DOWN || code == terminal.KEY_DOWN {
+                app.select_next()
+                .Redraw
+            } else if code == KEY_NAV_UP || code == terminal.KEY_UP {
+                app.select_prev()
+                .Redraw
+            } else if code == KEY_SPACE {
+                app.now_playing.paused = !app.now_playing.paused
+                player.toggle_pause()
+                .Redraw
+            } else if code == KEY_NEXT {
+                if app.now_playing.skip_index() is .Some(ni) {
+                    app.now_playing.queue_index = ni
+                    play_current_track(mut app, player)
+                }
+                .Redraw
+            } else if code == KEY_PREV {
+                if app.now_playing.prev_index() is .Some(pi) {
+                    app.now_playing.queue_index = pi
+                    play_current_track(mut app, player)
+                }
+                .Redraw
+            } else if code == KEY_SHUFFLE {
+                if app.now_playing.queue.is_empty() {
+                    queue_or_open_selected(mut app, player, .Some(std.sys.Clock.now()))
+                } else {
+                    app.now_playing.toggle_shuffle(std.sys.Clock.now())
+                }
+                .Redraw
+            } else if code == KEY_REPEAT_Z || code == KEY_REPEAT_R {
+                app.now_playing.cycle_repeat()
+                .Redraw
+            } else if code == KEY_TOGGLE_QUEUE {
+                app.queue_visible = !app.queue_visible
+                .Redraw
+            } else if code == KEY_NAV_LEFT || (code == terminal.KEY_LEFT && app.current_tab == .Home && app.artist_detail.is_none()) {
+                if app.current_tab == .Home && app.artist_detail.is_none() {
+                    app.home_prev_section()
+                    .Redraw
+                } else {
+                    .None
+                }
+            } else if code == KEY_NAV_RIGHT || (code == terminal.KEY_RIGHT && app.current_tab == .Home && app.artist_detail.is_none()) {
+                if app.current_tab == .Home && app.artist_detail.is_none() {
+                    app.home_next_section()
+                    .Redraw
+                } else {
+                    .None
+                }
+            } else if code == KEY_SEEK_BACK || code == terminal.KEY_LEFT {
+                seek_relative(mut app, player, -5)
+                .Redraw
+            } else if code == KEY_SEEK_FWD || code == terminal.KEY_RIGHT {
+                seek_relative(mut app, player, 5)
+                .Redraw
+            } else if code == KEY_SEEK_BACK_BIG {
+                seek_relative(mut app, player, -30)
+                .Redraw
+            } else if code == KEY_SEEK_FWD_BIG {
+                seek_relative(mut app, player, 30)
+                .Redraw
+            } else if code == KEY_SEEK_START {
+                player.seek_to(0.0)
+                app.now_playing.position_secs = 0.0
+                .Redraw
+            } else if code == KEY_VOL_UP || code == KEY_VOL_UP_EQ {
+                player.add_volume(5)
+                .None
+            } else if code == KEY_VOL_DOWN {
+                player.add_volume(-5)
+                .None
+            } else if code == KEY_TAB_1 {
+                app.artist_detail = .None
+                app.current_tab = .Home
+                .Redraw
+            } else if code == KEY_TAB_2 {
+                app.artist_detail = .None
+                app.current_tab = .Artists
+                .Redraw
+            } else if code == KEY_TAB_3 {
+                app.artist_detail = .None
+                app.current_tab = .Albums
+                .Redraw
+            } else if code == KEY_TAB_4 {
+                app.artist_detail = .None
+                app.current_tab = .Playlists
+                .Redraw
+            } else if code == KEY_TAB_5 {
+                app.artist_detail = .None
+                app.current_tab = .Favorites
+                .Redraw
+            } else if code == KEY_TAB {
+                app.artist_detail = .None
+                app.current_tab = next_tab(app.current_tab)
+                .Redraw
+            } else if code == KEY_ENTER {
+                handle_enter(mut app, player)
+                .Redraw
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+}
+
+test "headless tui render draws tabs list queue and now playing" {
+    let app = App.new()
+    app.seed_demo_library(50)
+    let caps = terminal.Caps { color: .Truecolor, glyphs: .Octant, glyph_override: false }
+    let rt = tui.Runtime.new<UiMsg>(120, 36, .Dark, caps, tui.RunConfig {})
+    let bytes = rt.render(0) { mut v => draw_app(mut app, mut v) }
+    assert bytes > 0
+    let text = rt.capture_text()
+    assert text.contains("Favorites")
+    assert text.contains("Queue (40)")
+}
+
+test "progress bar cell calculation clamps bounds" {
+    assert progress_filled_cells(0.0, 200.0, 40) == 0
+    assert progress_filled_cells(100.0, 200.0, 40) == 20
+    assert progress_filled_cells(250.0, 200.0, 40) == 40
+    assert progress_filled_cells(-5.0, 200.0, 40) == 0
+    assert progress_filled_cells(10.0, 0.0, 40) == 0
+}
+
+test "home tab renders sections and cycles focus" {
+    let nr_json = """
+{
+  "data": {"id": "nr", "type": "userNewReleaseMixes", "relationships": {"items": {"data": [{"id": "nr-1", "type": "playlists"}]}}},
+  "included": [
+    {"id": "art-1", "type": "artworks", "attributes": {"mediaType": "IMAGE"}},
+    {"id": "nr-1", "type": "playlists", "attributes": {"name": "My New Arrivals", "playlistType": "MIX"}}
+  ]
+}
+"""
+    let dm_json = """
+{
+  "data": {"id": "dm", "type": "userDailyMixes", "relationships": {"items": {"data": [{"id": "dm-1", "type": "playlists"}, {"id": "dm-2", "type": "playlists"}]}}},
+  "included": [
+    {"id": "dm-1", "type": "playlists", "attributes": {"name": "My Mix 1", "playlistType": "MIX"}},
+    {"id": "dm-2", "type": "playlists", "attributes": {"name": "My Mix 2", "playlistType": "MIX"}}
+  ]
+}
+"""
+    let dd_json = """
+{
+  "data": {"id": "dd", "type": "userDiscoveryMixes", "relationships": {"items": {"data": [{"id": "dd-1", "type": "playlists"}]}}},
+  "included": [
+    {"id": "dd-1", "type": "playlists", "attributes": {"name": "My Daily Discovery", "playlistType": "MIX"}}
+  ]
+}
+"""
+    let nr_page = parse_v2_playlists(nr_json) catch { std.json.Bad { .. } => ParsedPage<Playlist> {} }
+    let dm_page = parse_v2_playlists(dm_json) catch { std.json.Bad { .. } => ParsedPage<Playlist> {} }
+    let dd_page = parse_v2_playlists(dd_json) catch { std.json.Bad { .. } => ParsedPage<Playlist> {} }
+
+    let app = App.new()
+    app.home_new_releases.append_page(move nr_page.items, .None)
+    app.home_daily_mixes.append_page(move dm_page.items, .None)
+    app.home_discovery_mixes.append_page(move dd_page.items, .None)
+
+    let caps = terminal.Caps { color: .Truecolor, glyphs: .Octant, glyph_override: false }
+    let rt = tui.Runtime.new<UiMsg>(120, 36, .Dark, caps, tui.RunConfig {})
+    let _ = rt.render(0) { mut v => draw_app(mut app, mut v) }
+    let text = rt.capture_text()
+    assert text.contains("New Releases (1)")
+    assert text.contains("Daily Mixes (2)")
+    assert text.contains("Daily Discovery (1)")
+    assert text.contains("My New Arrivals")
+
+    app.home_next_section()
+    assert app.home_section_focus == .DailyMixes
+    let _ = rt.render(1) { mut v => draw_app(mut app, mut v) }
+    assert rt.capture_text().contains("My Mix 1")
+
+    app.home_next_section()
+    assert app.home_section_focus == .DiscoveryMixes
+    let _ = rt.render(2) { mut v => draw_app(mut app, mut v) }
+    assert rt.capture_text().contains("My Daily Discovery")
+
+    app.show_help = true
+    let _ = rt.render(3) { mut v => draw_app(mut app, mut v) }
+    let help_text = rt.capture_text()
+    assert help_text.contains("Keybindings")
+    assert help_text.contains("Seek backward / forward 5s")
+}
