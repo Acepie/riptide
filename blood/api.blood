@@ -229,7 +229,7 @@ pub fn ensure_tidal_creds() -> Option<LoadedCreds> needs { std.sys.Env, std.sys.
 
 pub fn fetch_favorite_tracks(creds: LoadedCreds, max_pages: u64) -> Vec<Track> needs { http.Client } {
     let all: Vec<Track> = []
-    let next: Option<str> = .Some("$OPENAPI_BASE/userCollectionTracks/me/relationships/items?countryCode=${creds.country_code}&include=items.artists,items.albums")
+    let next: Option<str> = .Some("$OPENAPI_BASE/userCollectionTracks/me/relationships/items?countryCode=${creds.country_code}&include=items.artists,items.albums.coverArt")
     let pages: u64 = 0
     provide { http.Client.Bearer(creds.access_token.clone()) } {
         while pages < max_pages {
@@ -267,7 +267,7 @@ pub fn fetch_artists(creds: LoadedCreds, max_pages: u64) -> Vec<Artist> needs { 
 
 pub fn fetch_albums(creds: LoadedCreds, max_pages: u64) -> Vec<Album> needs { http.Client } {
     let all: Vec<Album> = []
-    let next: Option<str> = .Some("$OPENAPI_BASE/userCollectionAlbums/me/relationships/items?countryCode=${creds.country_code}&include=items.artists")
+    let next: Option<str> = .Some("$OPENAPI_BASE/userCollectionAlbums/me/relationships/items?countryCode=${creds.country_code}&include=items.artists,items.coverArt")
     let pages: u64 = 0
     provide { http.Client.Bearer(creds.access_token.clone()) } {
         while pages < max_pages {
@@ -325,7 +325,7 @@ pub fn fetch_tracks_from_url(creds: LoadedCreds, initial_url: str, max_pages: u6
 pub fn fetch_album_tracks(creds: LoadedCreds, album_id: u64) -> Vec<Track> needs { http.Client } {
     fetch_tracks_from_url(
         creds,
-        "$OPENAPI_BASE/albums/$album_id/relationships/items?countryCode=${creds.country_code}&include=items.artists,items.albums",
+        "$OPENAPI_BASE/albums/$album_id/relationships/items?countryCode=${creds.country_code}&include=items.artists,items.albums.coverArt",
         5,
     )
 }
@@ -333,7 +333,7 @@ pub fn fetch_album_tracks(creds: LoadedCreds, album_id: u64) -> Vec<Track> needs
 pub fn fetch_playlist_tracks(creds: LoadedCreds, uuid: str) -> Vec<Track> needs { http.Client } {
     fetch_tracks_from_url(
         creds,
-        "$OPENAPI_BASE/playlists/$uuid/relationships/items?countryCode=${creds.country_code}&include=items.artists,items.albums",
+        "$OPENAPI_BASE/playlists/$uuid/relationships/items?countryCode=${creds.country_code}&include=items.artists,items.albums.coverArt",
         5,
     )
 }
@@ -341,7 +341,7 @@ pub fn fetch_playlist_tracks(creds: LoadedCreds, uuid: str) -> Vec<Track> needs 
 pub fn fetch_artist_tracks(creds: LoadedCreds, artist_id: u64) -> Vec<Track> needs { http.Client } {
     fetch_tracks_from_url(
         creds,
-        "$OPENAPI_BASE/artists/$artist_id/relationships/tracks?locale=en-US&include=tracks.albums,tracks.artists&collapseBy=FINGERPRINT",
+        "$OPENAPI_BASE/artists/$artist_id/relationships/tracks?locale=en-US&include=tracks.albums.coverArt,tracks.artists&collapseBy=FINGERPRINT",
         3,
     )
 }

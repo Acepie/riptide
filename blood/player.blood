@@ -151,6 +151,16 @@ pub fn MpvPlayer.sync_progress(mpv_player: MpvPlayer, mut np: NowPlaying) needs 
     }
 }
 
+pub fn MpvPlayer.idle_active(mpv_player: MpvPlayer) -> bool needs { mpv.Native } {
+    match mpv_player.inner {
+        .Some(p) => match p.node("idle-active") catch { _ => .None } {
+            .Some(.Flag(v)) => v,
+            _ => false
+        }
+        .None => false
+    }
+}
+
 pub fn MpvPlayer.add_volume(mpv_player: MpvPlayer, delta: i64) needs { mpv.Native } {
     if mpv_player.inner is .Some(p) {
         let cur = p.volume() catch { _ => return }

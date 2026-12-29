@@ -21,6 +21,7 @@ pub struct NowPlaying {
     pub delivered: Option<DeliveredQuality> = .None
     pub mpv_exhausted: bool = false
     pub next_prefetched: Option<u64> = .None
+    pub end_handled: bool = false
 }
 
 pub fn NowPlaying.new() -> NowPlaying {
@@ -69,6 +70,28 @@ pub fn NowPlaying.prev_index(np: NowPlaying) -> Option<u64> {
         .Some(n - 1)
     } else {
         .Some(0)
+    }
+}
+
+pub fn NowPlaying.observe_ended(mut np: NowPlaying, idle: bool) -> bool {
+    if !idle {
+        np.end_handled = false
+        return false
+    }
+    if np.end_handled || !np.playing {
+        return false
+    }
+    np.end_handled = true
+    match np.next_index() {
+        .Some(next) => {
+            np.queue_index = next
+            true
+        }
+        .None => {
+            np.playing = false
+            np.paused = false
+            false
+        }
     }
 }
 
@@ -181,6 +204,21 @@ pub fn NowPlaying.set_queue_shuffled(mut np: NowPlaying, move tracks: Vec<Track>
     np.duration_secs = np.queue[0].duration.to_f64()
     np.mpv_exhausted = false
     np.next_prefetched = .None
+}
+
+test "observe_ended advances once per track end" {
+    let np = NowPlaying.new()
+    np.set_queue([
+        Track { id: 1, title: "A", duration: 180 }
+        Track { id: 2, title: "B", duration: 200 }
+    ], 0)
+    assert np.observe_ended(true)
+    assert np.queue_index == 1
+    assert !np.observe_ended(true)
+    assert !np.observe_ended(false)
+    assert !np.observe_ended(true)
+    assert np.queue_index == 1
+    assert !np.playing
 }
 
 test "now playing repeat and skip semantics" {

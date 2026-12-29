@@ -74,6 +74,9 @@ fn run_interactive_tui() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, s
             ch,
             { mut s, mut v => {
                 player.sync_progress(mut s.now_playing)
+                if s.now_playing.observe_ended(player.idle_active()) {
+                    play_current_track(mut s, player)
+                }
                 draw_app(mut s, mut v)
             } },
             { mut s, move msg => match move msg {

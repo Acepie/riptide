@@ -68,6 +68,66 @@ fn extract_cover_url(attrs: std.json.DocNode) -> Option<str> {
     .None
 }
 
+fn extract_artwork_file_url(attrs: std.json.DocNode) -> Option<str> {
+    let .Some(files) = attrs.get("files") else { return .None }
+    let best: Option<str> = .None
+    let best_width: u64 = 0
+    let fallback: Option<str> = .None
+    let it = files.elems()
+    while true {
+        let .Some(file) = it.next(files) else { break }
+        let .Some(href_n) = file.get("href") else { continue }
+        let .Some(href) = href_n.as_str() else { continue }
+        if fallback is .None {
+            fallback = .Some(href.clone())
+        }
+        let width: u64 = match file.get("meta") {
+            .Some(meta) => match meta.get("width") {
+                .Some(w) => w.as_u64() ?? 0
+                .None => 0
+            }
+            .None => 0
+        }
+        if width > 0 && width <= 640 && width > best_width {
+            best_width = width
+            best = .Some(move href)
+        }
+    }
+    match best {
+        .Some(url) => .Some(url)
+        .None => fallback
+    }
+}
+
+fn collect_artwork_urls(root: std.json.DocNode) -> Map<str, str> {
+    let urls: Map<str, str> = Map.new()
+    if root.get("included") is .Some(inc) {
+        let it = inc.elems()
+        while true {
+            let .Some(obj) = it.next(inc) else { break }
+            let .Some(ty_n) = obj.get("type") else { continue }
+            if (ty_n.as_str() ?? "") != "artworks" { continue }
+            let .Some(id_n) = obj.get("id") else { continue }
+            let .Some(id_s) = id_n.as_str() else { continue }
+            let .Some(attrs) = obj.get("attributes") else { continue }
+            if extract_artwork_file_url(attrs) is .Some(url) {
+                urls.insert(move id_s, move url)
+            }
+        }
+    }
+    urls
+}
+
+fn resolve_cover_url(obj: std.json.DocNode, attrs: std.json.DocNode, artwork_urls: Map<str, str>) -> Option<str> {
+    let cover_ids = read_rel_ids(obj, "coverArt")
+    if !cover_ids.is_empty() {
+        if artwork_urls.get_view(cover_ids[0]) is .Some(url) {
+            return .Some(url.to_owned())
+        }
+    }
+    extract_cover_url(attrs)
+}
+
 pub struct ParsedPage<T> {
     pub items: Vec<T> = []
     pub next_url: Option<str> = .None
@@ -127,6 +187,7 @@ pub fn parse_v2_tracks(body: str) -> ParsedPage<Track> fails { std.json.Bad } {
     let artist_names: Map<str, str> = Map.new()
     let albums: Map<str, IncludedAlbum> = Map.new()
     let tracks_by_id: Map<str, IncludedTrack> = Map.new()
+    let artwork_urls = collect_artwork_urls(root)
 
     if root.get("included") is .Some(inc) {
         let it = inc.elems()
@@ -153,7 +214,7 @@ pub fn parse_v2_tracks(body: str) -> ParsedPage<Track> fails { std.json.Bad } {
                     .Some(n) => read_str_array(n)
                     .None => []
                 }
-                let cover = extract_cover_url(attrs)
+                let cover = resolve_cover_url(obj, attrs, artwork_urls)
                 let aid = parse_u64_id(id_s)
                 albums.insert(move id_s, IncludedAlbum {
                     id: aid
@@ -298,6 +359,7 @@ pub fn parse_v2_albums(body: str) -> ParsedPage<Album> fails { std.json.Bad } {
     let root = doc.root()
     let artist_names: Map<str, str> = Map.new()
     let by_id: Map<str, Album> = Map.new()
+    let artwork_urls = collect_artwork_urls(root)
 
     if root.get("included") is .Some(inc) {
         let it = inc.elems()
@@ -355,12 +417,14 @@ pub fn parse_v2_albums(body: str) -> ParsedPage<Album> fails { std.json.Bad } {
                     .None => .None
                 }
             }
+            let cover = resolve_cover_url(obj, attrs, artwork_urls)
             let aid = parse_u64_id(id_s)
             by_id.insert(move id_s, Album {
                 id: aid
                 title: move title
                 number_of_tracks: n_tracks
                 release_date: move rel_date
+                cover: move cover
                 artist: move artist_ref
                 tags: move tags
             })
@@ -491,7 +555,23 @@ test "parse v2 tracks jsonapi" {
   ],
   "included": [
     {"id": "10", "type": "artists", "attributes": {"name": "Daft Punk"}},
-    {"id": "20", "type": "albums", "attributes": {"title": "Discovery", "mediaTags": ["LOSSLESS"]}},
+    {
+      "id": "art-1",
+      "type": "artworks",
+      "attributes": {
+        "files": [
+          {"href": "https://resources.tidal.com/images/art/1280x1280.jpg", "meta": {"width": 1280}},
+          {"href": "https://resources.tidal.com/images/art/640x640.jpg", "meta": {"width": 640}},
+          {"href": "https://resources.tidal.com/images/art/320x320.jpg", "meta": {"width": 320}}
+        ]
+      }
+    },
+    {
+      "id": "20",
+      "type": "albums",
+      "attributes": {"title": "Discovery", "mediaTags": ["LOSSLESS"]},
+      "relationships": {"coverArt": {"data": [{"id": "art-1", "type": "artworks"}]}}
+    },
     {
       "id": "101",
       "type": "tracks",
@@ -513,6 +593,7 @@ test "parse v2 tracks jsonapi" {
     assert p.items[0].title == "One More Time"
     assert p.items[0].duration == 320
     assert p.items[0].album_title == "Discovery"
+    assert p.items[0].album_cover == .Some("https://resources.tidal.com/images/art/640x640.jpg")
     assert track_all_artist_names(p.items[0]) == "Daft Punk"
     assert p.next_url == .Some("https://openapi.tidal.com/v2/userCollectionTracks/me/relationships/items?page[cursor]=xyz")
 }

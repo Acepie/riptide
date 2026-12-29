@@ -12,6 +12,20 @@ fn tui_rgb(c: Rgb) -> tui.Color {
     tui.Color.rgb(c.r, c.g, c.b)
 }
 
+fn draw_cover_art(mut v: tui.View<UiMsg>, art: CoverArt) {
+    for ry in 0..art.rows {
+        v.rich(tui.TextOptions {}) { mut v =>
+            for x in 0..art.cols {
+                let idx = ry * art.cols + x
+                v.span("▀", tui.Style {
+                    foreground: tui_rgb(art.top[idx])
+                    background: tui_rgb(art.bot[idx])
+                })
+            }
+        }
+    }
+}
+
 fn repeat_glyph(glyph: str, count: u64) -> str {
     let out = std.bytes.Bytes.with_capacity(count * glyph.len())
     for _ in 0..count {
@@ -116,8 +130,9 @@ pub fn draw_app(mut app: App, mut v: tui.View<UiMsg>) {
     let total_w = v.width().to_u64()
     let total_h = v.height().to_u64()
     let show_queue = app.queue_visible && total_w >= 86
+    let np_h = if total_h >= 24 { 12 } else { 4 }
     let list_w = if show_queue { total_w - 28 } else { total_w }
-    let list_h = if total_h > 8 { total_h - 8 } else { 1 }
+    let list_h = if total_h > np_h + 4 { total_h - np_h - 4 } else { 1 }
     let row_w = if list_w > 4 { list_w - 4 } else { 20 }
 
     v.col(tui.Box {
@@ -288,23 +303,13 @@ pub fn draw_app(mut app: App, mut v: tui.View<UiMsg>) {
 
             if show_queue {
                 v.col(tui.Box {
-                    width: .Fixed { cells: 26 }
+                    width: .Fixed { cells: 28 }
                     height: .Fill
                     border: .Single
                     border_color: border
                 }) { mut v =>
                     if app.cover_art is .Some(art) {
-                        for ry in 0..art.rows {
-                            v.rich(tui.TextOptions {}) { mut v =>
-                                for x in 0..art.cols {
-                                    let idx = ry * art.cols + x
-                                    v.span("▀", tui.Style {
-                                        foreground: tui_rgb(art.top[idx])
-                                        background: tui_rgb(art.bot[idx])
-                                    })
-                                }
-                            }
-                        }
+                        draw_cover_art(mut v, art)
                     }
                     v.text("Queue (${app.now_playing.queue.len()})", tui.TextOptions {
                         foreground: accent
@@ -332,58 +337,80 @@ pub fn draw_app(mut app: App, mut v: tui.View<UiMsg>) {
 
         v.col(tui.Box {
             width: .Fill
-            height: .Fixed { cells: 4 }
+            height: .Fixed { cells: np_h.to_u16() }
             background: surface
             border: .Single
             border_color: border
         }) { mut v =>
-            let np_line = match app.now_playing.current_track_index() {
-                .Some(ci) => {
-                    let cur = app.now_playing.queue[ci]
-                    let state = if app.now_playing.paused { "⏸" } else { "▶" }
-                    let shuf = if app.now_playing.shuffle { " [SHUF]" } else { "" }
-                    let rpt = match app.now_playing.repeat {
-                        .Off => ""
-                        .Queue => " [RPT:Q]"
-                        .Track => " [RPT:1]"
-                    }
-                    let qual = match app.now_playing.delivered {
-                        .Some(d) => " ${d.bit_depth}b/${d.sample_rate / 1000}kHz"
-                        .None => ""
-                    }
-                    "$state ${cur.title} — ${track_all_artist_names(cur)}$qual$shuf$rpt"
-                }
-                .None => app.status_message.clone()
-            }
-            v.text_untrusted(np_line, tui.TextOptions {
+            v.row(tui.Box {
                 width: .Fill
-                foreground: fg
-                bold: true
-            })
-
-            let inner_w = if total_w > 2 { total_w - 2 } else { 10 }
-            let dur_secs = if app.now_playing.duration_secs > 0.0 {
-                app.now_playing.duration_secs
-            } else {
-                match app.now_playing.current_track_index() {
-                    .Some(ci) => app.now_playing.queue[ci].duration.to_f64()
-                    .None => 0.0
+                height: .Fill
+                gap: 1
+            }) { mut v =>
+                if np_h >= 12 && total_w >= 60 {
+                    v.col(tui.Box {
+                        width: .Fixed { cells: 24 }
+                        height: .Fixed { cells: 10 }
+                    }) { mut v =>
+                        if app.cover_art is .Some(art) {
+                            draw_cover_art(mut v, art)
+                        }
+                    }
                 }
-            }
-            let pos_secs = app.now_playing.position_secs
-            let pos_u = if pos_secs < 0.0 { 0u32 } else { pos_secs.to_u64().to_u32() }
-            let dur_u = if dur_secs < 0.0 { 0u32 } else { dur_secs.to_u64().to_u32() }
-            let left_lbl = "${format_duration(pos_u)} "
-            let right_lbl = " ${format_duration(dur_u)}"
-            let lbl_w = left_lbl.len() + right_lbl.len()
-            let bar_w = if inner_w > lbl_w + 2 { inner_w - lbl_w } else { 4 }
-            let filled = progress_filled_cells(pos_secs, dur_secs, bar_w)
-            let empty = bar_w - filled
-            v.rich(tui.TextOptions { width: .Fill }) { mut v =>
-                v.span(left_lbl, tui.Style { foreground: muted })
-                v.span(repeat_glyph("━", filled), tui.Style { foreground: accent })
-                v.span(repeat_glyph("─", empty), tui.Style { foreground: muted })
-                v.span(right_lbl, tui.Style { foreground: muted })
+                v.col(tui.Box {
+                    width: .Fill
+                    height: .Fill
+                }) { mut v =>
+                    let np_line = match app.now_playing.current_track_index() {
+                        .Some(ci) => {
+                            let cur = app.now_playing.queue[ci]
+                            let state = if app.now_playing.paused { "⏸" } else { "▶" }
+                            let shuf = if app.now_playing.shuffle { " [SHUF]" } else { "" }
+                            let rpt = match app.now_playing.repeat {
+                                .Off => ""
+                                .Queue => " [RPT:Q]"
+                                .Track => " [RPT:1]"
+                            }
+                            let qual = match app.now_playing.delivered {
+                                .Some(d) => " ${d.bit_depth}b/${d.sample_rate / 1000}kHz"
+                                .None => ""
+                            }
+                            "$state ${cur.title} — ${track_all_artist_names(cur)}$qual$shuf$rpt"
+                        }
+                        .None => app.status_message.clone()
+                    }
+                    v.text_untrusted(np_line, tui.TextOptions {
+                        width: .Fill
+                        foreground: fg
+                        bold: true
+                    })
+
+                    let art_w = if np_h >= 12 && total_w >= 60 { 27 } else { 0 }
+                    let inner_w = if total_w > art_w + 2 { total_w - art_w - 2 } else { 10 }
+                    let dur_secs = if app.now_playing.duration_secs > 0.0 {
+                        app.now_playing.duration_secs
+                    } else {
+                        match app.now_playing.current_track_index() {
+                            .Some(ci) => app.now_playing.queue[ci].duration.to_f64()
+                            .None => 0.0
+                        }
+                    }
+                    let pos_secs = app.now_playing.position_secs
+                    let pos_u = if pos_secs < 0.0 { 0u32 } else { pos_secs.to_u64().to_u32() }
+                    let dur_u = if dur_secs < 0.0 { 0u32 } else { dur_secs.to_u64().to_u32() }
+                    let left_lbl = "${format_duration(pos_u)} "
+                    let right_lbl = " ${format_duration(dur_u)}"
+                    let lbl_w = left_lbl.len() + right_lbl.len()
+                    let bar_w = if inner_w > lbl_w + 2 { inner_w - lbl_w } else { 4 }
+                    let filled = progress_filled_cells(pos_secs, dur_secs, bar_w)
+                    let empty = bar_w - filled
+                    v.rich(tui.TextOptions { width: .Fill }) { mut v =>
+                        v.span(left_lbl, tui.Style { foreground: muted })
+                        v.span(repeat_glyph("━", filled), tui.Style { foreground: accent })
+                        v.span(repeat_glyph("─", empty), tui.Style { foreground: muted })
+                        v.span(right_lbl, tui.Style { foreground: muted })
+                    }
+                }
             }
         }
     }
@@ -409,6 +436,7 @@ pub fn play_current_track(mut app: App, player: MpvPlayer) needs { http.Client, 
             if player.play_url(info.url) {
                 app.now_playing.playing = true
                 app.now_playing.paused = false
+                app.now_playing.end_handled = true
                 app.now_playing.position_secs = 0.0
                 app.now_playing.duration_secs = tr.duration.to_f64()
                 app.status_message = "Playing: ${tr.title}"
@@ -421,6 +449,8 @@ pub fn play_current_track(mut app: App, player: MpvPlayer) needs { http.Client, 
                     if !already {
                         app.cover_art = fetch_cover_art(cov, 24, 10)
                     }
+                } else {
+                    app.cover_art = .None
                 }
             } else {
                 app.status_message = "Failed to start mpv"
@@ -728,6 +758,19 @@ pub fn handle_terminal_event(mut app: App, player: MpvPlayer, ev: terminal.Event
 test "headless tui render draws tabs list queue and now playing" {
     let app = App.new()
     app.seed_demo_library(50)
+    app.cover_art = .Some(CoverArt {
+        url: "https://example.test/cover.jpg"
+        cols: 2
+        rows: 1
+        top: [
+            Rgb { r: 255, g: 0, b: 0 }
+            Rgb { r: 0, g: 255, b: 0 }
+        ]
+        bot: [
+            Rgb { r: 0, g: 0, b: 255 }
+            Rgb { r: 255, g: 255, b: 0 }
+        ]
+    })
     let caps = terminal.Caps { color: .Truecolor, glyphs: .Octant, glyph_override: false }
     let rt = tui.Runtime.new<UiMsg>(120, 36, .Dark, caps, tui.RunConfig {})
     let bytes = rt.render(0) { mut v => draw_app(mut app, mut v) }
@@ -735,6 +778,7 @@ test "headless tui render draws tabs list queue and now playing" {
     let text = rt.capture_text()
     assert text.contains("Favorites")
     assert text.contains("Queue (40)")
+    assert text.contains("▀")
 }
 
 test "progress bar cell calculation clamps bounds" {
